@@ -90,6 +90,7 @@
     </div>
     <button
       type="button"
+      title="Create a new flow"
       class="rounded-lg bg-zinc-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-black"
       data-testid="new-flow"
       disabled={creating}
