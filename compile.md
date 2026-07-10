@@ -15,6 +15,11 @@ the shell is the Rust crate in `app/src-tauri/`.
 - **Rust** via rustup (built with cargo 1.96).
 - **Xcode Command Line Tools** (`xcode-select --install`) for the macOS linker.
 
+The maestro `/ext` bridge (`app/src-tauri/crates/maestro-tauri-connect`, a
+vendored copy of the crate from the private maestro repo) is attached only in
+**debug** builds; release builds never expose the remote-control surface. No
+sibling checkout is needed to build.
+
 ## macOS (universal) — what we ship
 
 A universal `.dmg` runs on both Apple Silicon and Intel Macs. From the repo root:

@@ -18,6 +18,16 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
+        .setup(|_app| {
+            // Dev builds only: let a running maestro drive this app through its
+            // `desktop` tool. The connector dials maestro's /ext bridge in the
+            // background and is a no-op until one is running. Compiled out of
+            // release builds: a remote-control surface is a dev convenience,
+            // never a product feature.
+            #[cfg(debug_assertions)]
+            maestro_tauri_connect::attach(_app.handle().clone());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             flows::project_dir,
             flows::list_flows,
