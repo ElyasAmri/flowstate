@@ -297,6 +297,9 @@ cargo build --manifest-path app/src-tauri/Cargo.toml   # native shell
 
 1. Launch the app; the **Flows** list is the landing view. Open the bundled
    **Residence Certificate Request** example, or create a **New flow**.
+   (Bundled examples, and the canned browser-mode agent replies, are seeded
+   only by **demo builds**: `VITE_DEMO_MODE=1 npm run dev:app`. A regular
+   build starts with an empty library.)
 2. Add nodes from the palette (channel / agent / action / decision), drag to
    arrange, and connect output->input ports.
 3. Select a node to edit it in the inspector. For an **agent** node set its
@@ -316,6 +319,11 @@ cargo build --manifest-path app/src-tauri/Cargo.toml   # native shell
 Agent nodes call Fanar through `run_agent` using your `.maestro/backends.json`.
 (Outside Tauri the agent step is stubbed so the demo flow still runs in a
 browser.)
+
+**Shell action nodes are disabled by default** — they execute arbitrary
+command strings with the app's privileges, so the build refuses them unless
+the app is launched with `FLOWSTATE_ENABLE_SHELL=1` (a development-only
+override).
 
 ### 4.5 Compile to the maestro harness
 
@@ -339,28 +347,19 @@ app/            Tauri 2 desktop client (Vite + Svelte 5 + Tailwind 4)
     flows.rs             flow library + compiled-YAML persistence
     channels.rs          channel registry persistence
 examples/       Three loadable example flows (the evaluation loop) + channels
-eval/           Evaluation harness: dataset parsers, flow builder, scorer
-demo/           run_demo.sh: parse -> build -> compile-check -> score, end to end
-video/          Demo video (Remotion 4 + React 19)
-presentation/   Slide deck (Vite + reveal.js)
-crc/            Android client (Kotlin + Jetpack Compose; standalone Gradle)
+eval/           Evaluation harness: dataset parsers, flow builder, scorer,
+                and run_demo.sh (parse -> build -> compile-check -> score)
 docs/           channel-model.md, ui-views.md, flow-editor-autosave.md, Diagram.canvas
 datasets/       Process-mining + Arabic corpora (gitignored; see catalog.csv)
+archive/        Frozen hackathon demo assets: slide deck (reveal.js), demo
+                video (Remotion), Android slide remote (crc). Not built by CI.
 .maestro/       backends.json, compiled flows, agents (gitignored, machine-local)
 ```
 
-`app/`, `video/`, and `presentation/` are npm workspaces sharing one hoisted
-root `node_modules` and lockfile. `crc/` is a standalone Gradle project (build it
-with its own `./gradlew`).
-
-Other run targets:
-
-```bash
-npm run dev:slides              # presentation -> Vite dev server (reveal.js)
-npm run build -w presentation   # bundle the deck to presentation/dist
-npm run dev:video               # Remotion Studio (preview/scrub)
-npm run render -w video         # render a composition to mp4
-```
+`app/` is the only npm workspace. The archived `video/` and `presentation/`
+projects keep their own `package.json`s; see `archive/README.md` to resurrect
+one. `archive/crc/` is a standalone Gradle project (build it with its own
+`./gradlew`).
 
 ## 6. Demo procedure
 

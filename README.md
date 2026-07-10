@@ -207,7 +207,7 @@ a held-out key, never by the model.
 [`examples/`](examples/) (authored to the `FlowDefinition` schema, with their
 channels in `examples/flows/channels/`). All three pass the actual compiler
 (`compileFlow` in `app/src/lib/flow/compile.ts`) with zero errors and emit valid
-maestro YAML. Run the whole loop with `bash demo/run_demo.sh`, or rebuild the
+maestro YAML. Run the whole loop with `bash eval/run_demo.sh`, or rebuild the
 flows alone with `python3 eval/build_flows.py`:
 
 - **`flow-drafting`**: a meta-flow: event-log door → agent mines the model →

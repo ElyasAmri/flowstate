@@ -2,8 +2,8 @@
 """Run the two classification tracks against a live Fanar endpoint (the RunPod
 vLLM OpenAI-compatible server), the same blind inputs the Claude run used.
 
-Endpoint, model, and key come from the environment (with sensible defaults):
-  FANAR_BASE_URL  default https://wiw9jdxx1zwtwv-8000.proxy.runpod.net/v1
+Endpoint, model, and key come from the environment:
+  FANAR_BASE_URL  required (e.g. your vLLM server's .../v1 root)
   FANAR_MODEL     default: first model from {base}/models
   FANAR_API_KEY   default "EMPTY" (vLLM accepts any bearer unless configured)
 
@@ -15,8 +15,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 D = os.path.join(HERE, "data")
-BASE = os.environ.get("FANAR_BASE_URL",
-                      "https://wiw9jdxx1zwtwv-8000.proxy.runpod.net/v1").rstrip("/")
+BASE = os.environ.get("FANAR_BASE_URL", "").rstrip("/")
+if not BASE:
+    sys.exit("FANAR_BASE_URL is not set (point it at an OpenAI-compatible /v1 root)")
 KEY = os.environ.get("FANAR_API_KEY", "EMPTY")
 
 def http(path, payload=None):

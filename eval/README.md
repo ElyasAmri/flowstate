@@ -16,7 +16,12 @@ by script against a held-out key, never by the model.
 | `aggregate_exceptions.py` | appeal-rate aggregates over the exceptions (input to `flow-update`) |
 | `score.py` | score the model classifications vs. the held-out keys |
 
-Run everything with `bash demo/run_demo.sh`.
+Run everything with `bash eval/run_demo.sh` (parse → build → compile-check →
+aggregate → meta-flows through the real interpreter → score). Pass
+`--load DIR` to also copy the example flows into `DIR/.flowstate` so the app
+can open them. Requirements: `python3` with `pyarrow` (for the Arabic parquet
+track), `node` + the repo's `node_modules` (esbuild for the compiler check),
+and the datasets under `datasets/` (gitignored; see `datasets/catalog.csv`).
 
 ## Data (`eval/data/`)
 

@@ -3,8 +3,8 @@
 # to scored results and verified flows. Safe to re-run; writes only under eval/
 # and examples/.
 #
-#   bash demo/run_demo.sh            # full pipeline
-#   bash demo/run_demo.sh --load DIR # also copy the example flows into
+#   bash eval/run_demo.sh            # full pipeline
+#   bash eval/run_demo.sh --load DIR # also copy the example flows into
 #                                     # DIR/.flowstate so the app can open them
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root

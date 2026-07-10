@@ -4,7 +4,7 @@
 // Usage (from repo root):
 //   node_modules/.bin/esbuild eval/compile_check.mjs --bundle --platform=node \
 //     --format=esm --loader:.ts=ts --outfile=/tmp/cc.mjs && node /tmp/cc.mjs
-// or simply:  bash demo/run_demo.sh   (which wraps this)
+// or simply:  bash eval/run_demo.sh   (which wraps this)
 import { compileFlow } from "../app/src/lib/flow/compile.ts";
 import fs from "node:fs";
 import path from "node:path";

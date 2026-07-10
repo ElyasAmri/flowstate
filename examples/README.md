@@ -21,7 +21,7 @@ proposed update to the routine flow.
 
 ```bash
 python3 eval/build_flows.py     # author + structural validation
-bash    demo/run_demo.sh        # full loop incl. real-compiler check
+bash    eval/run_demo.sh        # full loop incl. real-compiler check
 ```
 
 ## Open in the app
@@ -29,7 +29,7 @@ bash    demo/run_demo.sh        # full loop incl. real-compiler check
 Copy the artifacts into the project directory the app runs against:
 
 ```bash
-bash demo/run_demo.sh --load /path/to/project
+bash eval/run_demo.sh --load /path/to/project
 # or manually:
 cp examples/flows/*.json          /path/to/project/.flowstate/flows/
 cp examples/flows/channels/*.json /path/to/project/.flowstate/channels/
