@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Typecheck (svelte-check)
+        run: npm run check -w app
+
+      - name: Unit tests (vitest)
+        run: npm run test:unit -w app
+
+      # The frontend build must precede the Rust build: `tauri::generate_context!`
+      # embeds `frontendDist` (app/dist) at compile time.
+      - name: Frontend build (vite)
+        run: npm run build -w app
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - name: Rust tests
+        run: cargo test --manifest-path app/src-tauri/Cargo.toml
+
+      - name: Rust build
+        run: cargo build --manifest-path app/src-tauri/Cargo.toml
