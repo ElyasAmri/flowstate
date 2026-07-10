@@ -1,0 +1,216 @@
+# Flowstate product roadmap
+
+From hackathon demo to deployable product. Assumes the current two-person team;
+durations are rough and relative — treat them as sizing, not commitments.
+
+**The one-line diagnosis this roadmap is built on:** the authoring layer
+(editor, compiler, channel model) is product-quality; the execution layer is a
+single-window demo. Today Flowstate can author and validate a flow and demo-run
+it for an audience of one. It cannot receive a case, hold it, wait on it, hand
+it to a person on another machine, or tell anyone what happened. Fixing that is
+Phases 1–2; everything else follows.
+
+---
+
+## Decisions to make before Phase 1
+
+These shape everything downstream; decide them deliberately, in writing.
+
+1. **Product shape.** Proposed: a server-side runtime + web clients (citizen
+   surface, bureaucrat inbox), with the existing Tauri app becoming the
+   policy-maker studio. Alternative: move the studio to the web too — everything
+   in `app/src/lib/flow/` is plain Svelte; only file persistence and the two
+   native commands are Tauri-specific, and those move server-side regardless.
+2. **The maestro question.** The compiled-YAML "production path" targets an
+   external harness that has no headless mode and lives in a sibling checkout.
+   Either maestro becomes the real runtime (then it needs a headless mode and a
+   public home), or the new Phase-1 server subsumes it and the YAML compile
+   target is dropped/kept only as an export. Don't carry both execution paths
+   into the product.
+3. **Tenancy model.** One deployment per department (simpler, matches
+   on-prem/air-gapped government reality) vs. multi-tenant SaaS. Proposal:
+   single-tenant per deployment for the pilot; revisit after.
+
+---
+
+## Phase 0 — Foundations (1–2 weeks)
+
+Goal: a repo a stranger can build, with the demo scaffolding out of the way.
+
+- Split demo assets from product code: `presentation/`, `video/`, `crc/`,
+  `demo/` move to a separate repo or clearly-marked archive dir. `eval/` stays
+  (it's real validation) but is marked non-product.
+- Remove the `maestro-tauri-connect` path dependency (vendor it, publish it, or
+  drop the bridge entirely — it's demo remote-control, not product).
+- Kill or gate `run_shell`: no arbitrary shell from flow definitions. Interim:
+  an explicit allowlist + no shell-string templating of run variables
+  (pass args as argv, not interpolated strings).
+- Rotate every key in `.env.local`; move the RunPod URL out of
+  `eval/run_fanar.py`.
+- CI (GitHub Actions): typecheck, vitest, cargo test, frontend + Rust build on
+  every push. Multi-OS matrix can wait.
+- Strip demo seams behind a flag: seeded fixtures, pre-filled forms, canned
+  off-Tauri agent replies (`RunPanel.svelte`), the `greet` scaffold button.
+
+**Exit:** fresh clone → `npm install` → build + all tests green in CI, no
+sibling checkout, no live keys on disk.
+
+---
+
+## Phase 1 — The runtime service (4–6 weeks) — the actual product
+
+Goal: flows execute headlessly, durably, concurrently, on a server. This phase
+is the moat; do not parallelize it with UI work until the API stabilizes.
+
+**Runtime engine** (port of `run/run.svelte.ts` semantics — its core is already
+pure; Rust server is the natural home given the existing crate):
+
+- Durable runs: every state transition persisted (Postgres). A run survives
+  server restart; a suspended human gate is a row, not an object.
+- Concurrency: N runs in flight; work-queue execution, no animation delays.
+- Retries + timeouts on all effects (agent calls, connectors).
+- **Timer/wait node kind** — new in schema, compiler, validator, and engine.
+  Government flows are mostly waiting ("60 days to pay, then penalty"); the
+  engine must sleep cheaply and wake reliably.
+- Nested flows that suspend correctly through the parent (fixes the
+  throw-on-nested-gate limitation; remove the demo depth-8 cap).
+
+**Data model** (design audit and runs together — audit is a feature, not a log):
+
+- Tables: flows (versioned), channels, runs, cases, human_tasks, audit_events.
+- Audit events are append-only and hash-chained; every agent step records the
+  exact prompt, raw model reply, backend + model id, and parsed verdict.
+  Replay = re-walk the audit trail. This is the "auditable, appealable" claim,
+  built.
+
+**Agent contract v2:**
+
+- Honor `agentRef`: per-node backend/model selection (today `run_agent`
+  hardcodes `fanar`).
+- Structured output instead of `VERDICT:` regex — constrained label set,
+  reject/retry on parse failure.
+- Escalation hook: route to human gate on model uncertainty (logprobs or
+  ensemble disagreement), not only when the model volunteers "ambiguous".
+
+**API** (the contract the Phase-2 clients build on):
+
+- Submit payload to a door → case id.
+- Query case status by id.
+- List / claim / resolve human tasks.
+- CRUD flows + channels (the studio switches from local files to this).
+
+**Exit:** the residence-certificate flow runs end-to-end with no UI attached:
+`curl` submits a case → validation → live Fanar verdict → gate suspends →
+**server restarts** → task still pending → resolve via API → outcome issued →
+full replayable audit trail retrievable. That restart-mid-gate test is the
+acceptance test for the whole phase.
+
+---
+
+## Phase 2 — The three surfaces + identity (5–6 weeks)
+
+Goal: three roles on three machines. Can start once the Phase-1 API is stable,
+and the two web surfaces can be built in parallel.
+
+**Bureaucrat inbox (web):**
+
+- Persistent queue with assignment/claiming; case view showing the evidence and
+  the agent's reasoning; decision form (approve / reject / request-more-info —
+  richer than the demo's two buttons); full audit view per case.
+- Notification that work exists (email first).
+
+**Citizen surface (web, Arabic/RTL from day one):**
+
+- Submission form generated from the door channel's field schema (the typed
+  fields + defaults already exist — reuse them as the form spec).
+- File/document upload on payloads (schema + storage + serving to the inbox).
+- Case status lookup by reference number.
+- Outbound notifications: the first real connector — email/SMS via one provider
+  — replacing the `ch-notify` log stub.
+
+**Studio:**
+
+- Point the existing editor at the server API instead of local `.flowstate/`
+  files.
+- Flow lifecycle: draft vs. published, version history; a published flow is
+  immutable, cases pin the version they started on.
+- Dry-run/simulation: run a draft against sample payloads (the in-app
+  interpreter finds its second life here — it's the perfect simulator).
+
+**Auth & roles:**
+
+- Login + RBAC: admin / policy maker / bureaucrat. Citizens: minimal identity
+  (email or phone OTP) — national eID is a Phase-4 connector, but leave the seam.
+- i18n framework in all UIs (en/ar), RTL layout tested.
+
+**Exit:** the full demo scenario, for real: citizen submits with a document on
+one machine, agent classifies, bureaucrat gets notified and decides on another
+machine, citizen sees status change and receives the decision letter — all
+surviving restarts, all in the audit log, all in Arabic.
+
+---
+
+## Phase 3 — Pilot (4–6 weeks, calendar-dependent)
+
+Goal: one real flow, one friendly department, real users. Sales/partnership
+work starts *during* Phase 2, not after.
+
+- Pick the pilot flow and build **only** the connectors it needs (likely: one
+  registry lookup + the notification connector from Phase 2). Resist building a
+  connector framework before the second connector exists.
+- Document parsing for evidence: vision-capable model call or OCR→text into the
+  agent node (the pitch's "reads uploaded proofs", made real).
+- Deployment story: docker-compose (server + Postgres + optional vLLM/Fanar),
+  documented air-gapped install. The one-file model swap is a genuine
+  differentiator for government — productize it.
+- Ops minimum: backups, structured logs, metrics, error alerting, an admin
+  view of stuck runs with manual retry/cancel.
+- Analytics v1: cases/day, % auto-resolved vs. escalated, time-to-decision,
+  where cases pile up. (Also the data feed for the Phase-4 improvement loop.)
+- Data-protection review for the pilot jurisdiction: retention, PII in audit
+  logs and prompts, citizen access to their own record.
+
+**Exit:** pilot department processing real applications; baseline vs. Flowstate
+cycle-time numbers you can put in front of the next customer.
+
+---
+
+## Phase 4 — The differentiators (post-pilot)
+
+In rough priority order; re-rank against pilot feedback.
+
+1. **In-flight migration**: what happens to open cases when a flow is updated —
+   version pinning is Phase 2; guided migration is the durable competitive
+   feature no low-code competitor does well.
+2. **Improvement loop productized**: exception batches → agent-proposed flow
+   updates → policy-maker gate → new version. (Validated in eval; make it a
+   button, fed by Phase-3 analytics.)
+3. **Discovery/mining in-product**: import an event log → draft flow appears in
+   the studio (today: `eval/` scripts).
+4. **eID connector** for the pilot country + payment connector when a paid
+   service demands it.
+5. **Hotline / speech channel** (Arabic dialect intake as its own flow).
+6. **Confidence-calibrated escalation** at scale: measured escalation precision,
+   tunable thresholds per flow.
+7. **Multi-department / multi-tenant** if the deployment model demands it.
+
+---
+
+## Explicitly deferred (so nobody builds them by accident)
+
+- Payments, eID before a pilot demands them.
+- Languages beyond Arabic/English.
+- A connector marketplace / plugin SDK.
+- Mobile apps (citizen surface is responsive web until pull exists).
+- Multi-tenant SaaS control plane (single-tenant deployments until then).
+
+## Standing risks to keep visible
+
+- **Eval datasets**: BPI 2020 is CC BY-NC; Road-Traffic (4TU terms) and
+  Arabic-LJP licenses unresolved. Fine for research; verify before any
+  commercial marketing claim built on them.
+- **Fanar dependency**: no structured output, no confidence signal, always-on
+  `<think>`. Mitigations exist in the harness; track Fanar API evolution and
+  keep the backend-swap escape hatch tested against at least one other model.
+- **Sales cycle**: government procurement is slower than any engineering phase
+  above — start the pilot conversation now, during Phase 0/1.
