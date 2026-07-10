@@ -14,11 +14,6 @@ the shell is the Rust crate in `app/src-tauri/`.
 - **Node** (built with v26) and the workspace deps: `npm install` at the repo root.
 - **Rust** via rustup (built with cargo 1.96).
 - **Xcode Command Line Tools** (`xcode-select --install`) for the macOS linker.
-- **The sibling `maestro` checkout.** `app/src-tauri/Cargo.toml` has a path
-  dependency:
-  `maestro-tauri-connect = { path = "../../../maestro/crates/maestro-tauri-connect" }`
-  so `~/workspace/maestro` must exist next to `~/workspace/flowstate`. Without
-  it the Rust build fails to resolve the crate.
 
 ## macOS (universal) — what we ship
 

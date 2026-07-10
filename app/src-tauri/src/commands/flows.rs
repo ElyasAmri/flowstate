@@ -341,7 +341,6 @@ mod tests {
             id: "demo".into(),
             title: "Demo Flow".into(),
             description: None,
-            vars: vec![],
             nodes: vec![
                 FlowNode {
                     id: "a".into(),

@@ -12,17 +12,35 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 /// Result of running a shell action: the process exit code and combined output.
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 pub struct ShellResult {
     pub exit: i32,
     pub text: String,
 }
 
+/// Shell actions execute arbitrary command strings with the app's full
+/// privileges, and those strings interpolate flow variables seeded from
+/// submitted payloads — so they are opt-in, for development only, until they
+/// are replaced by typed connectors. The operator must set
+/// `FLOWSTATE_ENABLE_SHELL=1` in the app's environment to enable them.
+fn shell_enabled() -> bool {
+    std::env::var("FLOWSTATE_ENABLE_SHELL").is_ok_and(|v| v == "1")
+}
+
 /// Run `command` in `dir` using the platform's native shell: PowerShell on
 /// Windows (`-NoProfile -ExecutionPolicy Bypass`, mirroring the harness) and
 /// `/bin/sh -c` on macOS/Linux. Synchronous: Tauri runs it off the UI thread.
+/// Disabled unless `FLOWSTATE_ENABLE_SHELL=1` (see `shell_enabled`).
 #[tauri::command]
 pub fn run_shell(dir: String, command: String) -> Result<ShellResult, String> {
+    if !shell_enabled() {
+        return Err(
+            "shell actions are disabled: this build only runs them when the app is \
+             launched with FLOWSTATE_ENABLE_SHELL=1 (a development-only override; \
+             shell nodes execute arbitrary commands with your full privileges)"
+                .into(),
+        );
+    }
     let mut cmd = if cfg!(windows) {
         let mut c = std::process::Command::new("powershell");
         c.args([
@@ -165,4 +183,18 @@ pub async fn run_agent(dir: String, prompt: String) -> Result<String, String> {
         .next()
         .and_then(|c| c.message.content)
         .ok_or_else(|| "Fanar response had no content".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_shell_is_disabled_by_default() {
+        // The gate must fail closed: without the explicit env opt-in, no
+        // command string may reach the shell.
+        std::env::remove_var("FLOWSTATE_ENABLE_SHELL");
+        let err = run_shell(".".into(), "echo pwned".into()).unwrap_err();
+        assert!(err.contains("FLOWSTATE_ENABLE_SHELL"), "unexpected error: {err}");
+    }
 }
