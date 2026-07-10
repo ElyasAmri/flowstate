@@ -11,6 +11,7 @@
     residenceCertificateRunnable,
   } from "../flow/fixtures";
   import { loadRegistry, toRegistry } from "../flow/channels";
+  import { demoMode } from "../flow/demo-mode";
   import type { FlowNode, NodeKind } from "../flow/types";
   import { isEntryChannel } from "../flow/types";
   import type { BoundingBox } from "../flow/viewport.svelte";
@@ -39,7 +40,7 @@
   // svelte-ignore state_referenced_locally
   const initialId = flowId;
   const bundled = [loopDemo, residenceCertificateRunnable, draftDecisionLetter];
-  const fixture = bundled.find((f) => f.id === initialId);
+  const fixture = demoMode ? bundled.find((f) => f.id === initialId) : undefined;
   const seed = fixture ? structuredClone(fixture) : blankFlow(initialId);
   const editor = new FlowEditor(seed);
 
@@ -51,11 +52,14 @@
       const loaded = await editor.load(initialId);
       if (!loaded) await editor.save();
       // Load the channel registry for color/icon derivation. Off-Tauri the
-      // backend yields an empty registry, so fall back to the bundled example
-      // channels (which the worked-example flow references) so colors resolve.
+      // backend yields an empty registry; in demo mode fall back to the bundled
+      // example channels (which the worked-example flow references) so colors
+      // resolve.
       const registry = await loadRegistry();
       editor.setChannels(
-        Object.keys(registry).length ? registry : toRegistry(exampleChannels),
+        Object.keys(registry).length || !demoMode
+          ? registry
+          : toRegistry(exampleChannels),
       );
     })();
 

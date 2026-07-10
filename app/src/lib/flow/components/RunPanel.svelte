@@ -2,6 +2,7 @@
   import type { ChannelRegistry, FlowDefinition } from "../types";
   import { entryPayloadFields } from "../types";
   import { tryInvoke } from "../tauri";
+  import { demoMode } from "../demo-mode";
   import { draftDecisionLetter, residenceCertificateRunnable } from "../fixtures";
   import {
     FlowRun,
@@ -65,10 +66,21 @@
     }
   });
 
-  /** Wire the runner's side effects to the Tauri backend (stubbed off-Tauri). */
+  /** Wire the runner's side effects to the Tauri backend. Off-Tauri there is
+   *  no backend: demo mode substitutes canned replies (so the worked example
+   *  runs in a plain browser); otherwise the step fails honestly. */
   async function executors(): Promise<Executors> {
     const dir = await tryInvoke<string>("project_dir");
     if (dir === null) {
+      if (!demoMode) {
+        const unavailable = (what: string) => async () => {
+          throw new Error(`${what} requires the desktop shell (no backend available)`);
+        };
+        return {
+          runShell: unavailable("a shell action"),
+          runAgent: unavailable("an agent step"),
+        };
+      }
       return {
         runShell: async () => ({ exit: 0, text: "(dev: shell stub)" }),
         runAgent: async (p) => {
@@ -110,9 +122,11 @@
   async function runContext(): Promise<RunContext> {
     const dir = await tryInvoke<string>("project_dir");
     const flows = new Map<string, FlowDefinition>();
-    // Bundled fixtures are always resolvable (covers dev / off-Tauri).
-    flows.set(residenceCertificateRunnable.id, residenceCertificateRunnable);
-    flows.set(draftDecisionLetter.id, draftDecisionLetter);
+    if (demoMode) {
+      // Bundled fixtures are always resolvable (covers dev / off-Tauri).
+      flows.set(residenceCertificateRunnable.id, residenceCertificateRunnable);
+      flows.set(draftDecisionLetter.id, draftDecisionLetter);
+    }
     for (const node of flow.nodes) {
       const ch = node.channelId ? channels[node.channelId] : undefined;
       if (!ch || ch.binding.kind !== "flow") continue;

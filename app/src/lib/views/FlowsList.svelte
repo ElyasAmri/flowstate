@@ -9,6 +9,7 @@
     residenceCertificateRunnable,
   } from "../flow/fixtures";
   import { seedChannelsIfEmpty } from "../flow/channels";
+  import { demoMode } from "../flow/demo-mode";
 
   interface Props {
     /** Open the editor on the given flow id. */
@@ -41,29 +42,34 @@
   async function refresh() {
     const dir = await tryInvoke<string>("project_dir");
     if (dir === null) {
-      // Off-Tauri: surface the fixtures so the selector is never a dead end.
-      flows = bundled.map((f) => ({ id: f.id, title: f.title, node_count: f.nodes.length }));
+      // Off-Tauri: in demo mode surface the fixtures so the selector is never
+      // a dead end; otherwise report the backend as unavailable, honestly.
+      flows = demoMode
+        ? bundled.map((f) => ({ id: f.id, title: f.title, node_count: f.nodes.length }))
+        : [];
       status = "unavailable";
       return;
     }
     const list = await tryInvoke<FlowMeta[]>("list_flows", { dir });
     let flowList = list ?? [];
-    // Seed the channels the worked example references on a fresh library so
-    // its channel nodes resolve to the right colors when the editor opens.
-    if (flowList.length === 0) await seedChannelsIfEmpty(exampleChannels);
-    // Ensure the bundled example exists in the library (fresh project OR an
-    // existing one that predates it), then re-list so the cards reflect on-disk
-    // truth.
-    let changed = false;
-    for (const fx of bundled) {
-      if (!flowList.some((f) => f.id === fx.id)) {
-        await tryInvoke<void>("write_flow", { dir, name: fx.id, flow: fx });
-        changed = true;
+    if (demoMode) {
+      // Seed the channels the worked example references on a fresh library so
+      // its channel nodes resolve to the right colors when the editor opens.
+      if (flowList.length === 0) await seedChannelsIfEmpty(exampleChannels);
+      // Ensure the bundled example exists in the library (fresh project OR an
+      // existing one that predates it), then re-list so the cards reflect
+      // on-disk truth.
+      let changed = false;
+      for (const fx of bundled) {
+        if (!flowList.some((f) => f.id === fx.id)) {
+          await tryInvoke<void>("write_flow", { dir, name: fx.id, flow: fx });
+          changed = true;
+        }
       }
-    }
-    if (changed) {
-      const seeded = await tryInvoke<FlowMeta[]>("list_flows", { dir });
-      flowList = seeded ?? flowList;
+      if (changed) {
+        const seeded = await tryInvoke<FlowMeta[]>("list_flows", { dir });
+        flowList = seeded ?? flowList;
+      }
     }
     flows = flowList;
     status = "ready";
