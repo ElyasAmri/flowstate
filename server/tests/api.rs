@@ -513,3 +513,108 @@ async fn replay_reproduces_a_run_and_catches_tampering() {
 
     cleanup(&db);
 }
+
+#[tokio::test]
+async fn citizen_routes_are_public_and_doors_expose_field_schemas() {
+    let db = temp_db();
+    // Staff token configured: staff routes gated, citizen routes open.
+    let core = Arc::new(Core::open(&db, registry(), Some("sekrit".to_string())).unwrap());
+    let api = app(core);
+    let auth_hdr = |method: &str, uri: &str, body: Option<Value>| {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", "Bearer sekrit");
+        let body = match body {
+            Some(v) => {
+                b = b.header("content-type", "application/json");
+                Body::from(v.to_string())
+            }
+            None => Body::empty(),
+        };
+        b.body(body).unwrap()
+    };
+
+    // Author (staff) a flow whose door channel declares payload fields.
+    let channel = json!({
+        "id": "ch-app", "title": "Citizen app", "direction": "both",
+        "binding": { "kind": "ui" }, "accepts": [],
+        "returns": [ { "name": "submit_application", "fields": [
+            { "name": "applicant_name", "type": "string", "description": "اسم مقدم الطلب" },
+            { "name": "national_id", "type": "string" },
+            { "name": "proof", "type": "string", "required": false, "default": "lease" }
+        ] } ]
+    });
+    let r = api.clone().oneshot(auth_hdr("PUT", "/api/channels/ch-app", Some(channel))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = api.clone().oneshot(auth_hdr("PUT", "/api/channels/ch-desk", Some(ui_channel("ch-desk", "Desk")))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = api.clone().oneshot(auth_hdr("PUT", "/api/flows/gate", Some(gate_flow()))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+
+    // Staff routes refuse anonymous callers…
+    let (s, _) = call(&api, "GET", "/api/tasks", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _) = call(&api, "GET", "/api/flows", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // …while the citizen surface works without any token: door discovery…
+    let (s, doors) = call(&api, "GET", "/api/doors", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let doors = doors.as_array().unwrap();
+    assert_eq!(doors.len(), 1, "one submittable door");
+    assert_eq!(doors[0]["flowId"], "gate");
+    assert_eq!(doors[0]["doorId"], "n-door");
+    let fields = doors[0]["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 3);
+    assert_eq!(fields[0]["name"], "applicant_name");
+    assert_eq!(fields[0]["required"], true);
+    assert_eq!(fields[2]["required"], false);
+    assert_eq!(fields[2]["default"], "lease");
+
+    // …submission…
+    let (s, case) = call(
+        &api,
+        "POST",
+        "/api/flows/gate/doors/n-door/submit",
+        Some(json!({ "payload": { "applicant": "Huda", "proof": "lease" } })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let reference = case["referenceNo"].as_str().unwrap().to_string();
+
+    // …and status lookup by reference.
+    let (s, tracked) = call(&api, "GET", &format!("/api/cases/{reference}"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(tracked["status"], "awaiting_human");
+
+    // A resolve records the decision note in the audit trail.
+    let task_id = tracked["pendingTask"]["id"].as_str().unwrap().to_string();
+    let run_id = tracked["runId"].as_str().unwrap().to_string();
+    let r = api
+        .clone()
+        .oneshot(auth_hdr(
+            "POST",
+            &format!("/api/tasks/{task_id}/resolve"),
+            Some(json!({ "decision": "reject", "by": "huda-r", "note": "إثبات غير كافٍ" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = api
+        .clone()
+        .oneshot(auth_hdr("GET", &format!("/api/runs/{run_id}/audit"), None))
+        .await
+        .unwrap();
+    let bytes = r.into_body().collect().await.unwrap().to_bytes();
+    let audit: Value = serde_json::from_slice(&bytes).unwrap();
+    let resolved = audit["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "gate_resolved")
+        .unwrap();
+    assert_eq!(resolved["detail"]["note"], "إثبات غير كافٍ");
+
+    cleanup(&db);
+}

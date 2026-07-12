@@ -59,6 +59,7 @@ type CoreResult<T> = Result<T, CoreError>;
 #[serde(rename_all = "camelCase")]
 pub struct TaskView {
     pub id: String,
+    pub run_id: String,
     pub case_reference: String,
     pub node_id: String,
     pub label: String,
@@ -66,6 +67,31 @@ pub struct TaskView {
     pub status: String,
     pub assignee: Option<String>,
     pub created_at: String,
+}
+
+/// One payload field a citizen submits through a door (from the entry
+/// channel's `returns` message contract).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoorField {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub field_type: String,
+    pub required: bool,
+    pub description: Option<String>,
+    pub default: Option<String>,
+}
+
+/// A submittable entry point: flow + door node + the payload schema.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoorView {
+    pub flow_id: String,
+    pub flow_title: String,
+    pub door_id: String,
+    pub door_label: String,
+    pub description: Option<String>,
+    pub fields: Vec<DoorField>,
 }
 
 #[derive(Debug, Serialize)]
@@ -221,6 +247,64 @@ impl Core {
         Ok(RunContext { channels, flows })
     }
 
+    /// Every submittable door across published flows: channel nodes bound to
+    /// an inbound ui channel with no incoming edge, plus the payload schema
+    /// (the union of the channel's `returns` fields, first declaration wins).
+    /// This is what a citizen-facing client renders as a form.
+    pub fn doors(&self) -> CoreResult<Vec<DoorView>> {
+        let flows = self.list_flows()?;
+        let channels: std::collections::BTreeMap<String, ChannelDefinition> = self
+            .list_channels()?
+            .into_iter()
+            .map(|c| (c.id.clone(), c))
+            .collect();
+        let mut out = Vec::new();
+        for flow in &flows {
+            for node in &flow.nodes {
+                if node.kind != "channel" {
+                    continue;
+                }
+                let Some(ch) = node.channel_id.as_ref().and_then(|id| channels.get(id)) else {
+                    continue;
+                };
+                if ch.direction != "inbound" && ch.direction != "both" {
+                    continue;
+                }
+                if !matches!(ch.binding, crate::model::ChannelBinding::Ui) {
+                    continue;
+                }
+                if flow.edges.iter().any(|e| e.to == node.id) {
+                    continue;
+                }
+                let mut seen = std::collections::BTreeSet::new();
+                let mut fields = Vec::new();
+                for msg in &ch.returns {
+                    for f in &msg.fields {
+                        if !seen.insert(f.name.clone()) {
+                            continue;
+                        }
+                        fields.push(DoorField {
+                            name: f.name.clone(),
+                            field_type: f.field_type.clone(),
+                            required: f.required.unwrap_or(true),
+                            description: f.description.clone(),
+                            default: f.default.clone(),
+                        });
+                    }
+                }
+                out.push(DoorView {
+                    flow_id: flow.id.clone(),
+                    flow_title: flow.title.clone(),
+                    door_id: node.id.clone(),
+                    door_label: node.label.clone(),
+                    description: node.description.clone().or_else(|| ch.description.clone()),
+                    fields,
+                });
+            }
+        }
+        Ok(out)
+    }
+
     // --- submit -------------------------------------------------------------------
 
     pub fn submit(
@@ -292,6 +376,7 @@ impl Core {
         task_id: &str,
         decision: &str,
         resolved_by: Option<&str>,
+        note: Option<&str>,
     ) -> CoreResult<CaseView> {
         if decision != "approve" && decision != "reject" {
             return Err(CoreError::BadRequest(format!(
@@ -323,7 +408,7 @@ impl Core {
             (task, run)
         };
 
-        self.apply_resolution(&task, &run, decision, resolved_by)?;
+        self.apply_resolution(&task, &run, decision, resolved_by, note)?;
         let reference = store::case_reference(&self.lock(), &task.case_id)?
             .ok_or_else(|| CoreError::Internal("case vanished".to_string()))?;
         self.case_by_reference(&reference)
@@ -338,6 +423,7 @@ impl Core {
         run: &store::RunRow,
         decision: &str,
         resolved_by: Option<&str>,
+        note: Option<&str>,
     ) -> CoreResult<()> {
         // Execute (no lock): rebuild the suspended run and resume it.
         let flow = self.get_flow(&run.flow_id)?;
@@ -374,6 +460,7 @@ impl Core {
                 "taskId": task.id,
                 "decision": decision,
                 "resolvedBy": resolved_by,
+                "note": note,
             }),
         )?;
         persist_segment(&tx, &mut writer, &task.case_id, &engine, effects.calls)?;
@@ -471,7 +558,7 @@ impl Core {
             let Some(decision) = task.decision.clone() else {
                 continue;
             };
-            self.apply_resolution(&task, &run, &decision, task.resolved_by.as_deref())?;
+            self.apply_resolution(&task, &run, &decision, task.resolved_by.as_deref(), None)?;
             recovered += 1;
         }
         Ok(recovered)
@@ -749,6 +836,7 @@ fn task_view(conn: &Connection, t: store::TaskRow) -> CoreResult<TaskView> {
         .ok_or_else(|| CoreError::Internal(format!("task {} has no case", t.id)))?;
     Ok(TaskView {
         id: t.id,
+        run_id: t.run_id,
         case_reference: reference,
         node_id: t.node_id,
         label: t.label,

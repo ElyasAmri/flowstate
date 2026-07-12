@@ -17,20 +17,27 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub fn app(core: Arc<Core>) -> Router {
-    Router::new()
+    // Citizen-facing routes are public: submission needs no account, and case
+    // status is guarded by the unguessable reference number. Everything else
+    // is staff surface, gated by the bearer token when one is configured.
+    let public = Router::new()
+        .route("/api/doors", get(doors))
+        .route("/api/flows/{flow_id}/doors/{door_id}/submit", post(submit))
+        .route("/api/cases/{reference}", get(get_case));
+    let staff = Router::new()
         .route("/api/flows", get(list_flows))
         .route("/api/flows/{id}", put(put_flow).get(get_flow))
         .route("/api/channels", get(list_channels))
         .route("/api/channels/{id}", put(put_channel))
-        .route("/api/flows/{flow_id}/doors/{door_id}/submit", post(submit))
-        .route("/api/cases/{reference}", get(get_case))
         .route("/api/tasks", get(list_tasks))
         .route("/api/tasks/{id}/claim", post(claim))
         .route("/api/tasks/{id}/resolve", post(resolve))
         .route("/api/runs/{id}/audit", get(audit))
         .route("/api/runs/{id}/replay", get(replay))
-        .layer(middleware::from_fn_with_state(core.clone(), auth))
-        // Added after the auth layer: liveness stays unauthenticated.
+        .layer(middleware::from_fn_with_state(core.clone(), auth));
+    Router::new()
+        .merge(public)
+        .merge(staff)
         .route("/healthz", get(|| async { "ok" }))
         .with_state(core)
 }
@@ -192,6 +199,9 @@ struct ResolveBody {
     /// Who decided — recorded in the audit trail.
     #[serde(default)]
     by: Option<String>,
+    /// Free-text reasoning for the decision — recorded in the audit trail.
+    #[serde(default)]
+    note: Option<String>,
 }
 
 async fn resolve(
@@ -199,9 +209,17 @@ async fn resolve(
     Path(id): Path<String>,
     Json(body): Json<ResolveBody>,
 ) -> Result<Json<CaseView>, CoreError> {
-    blocking(move || core.resolve(&id, &body.decision, body.by.as_deref()))
-        .await
-        .map(Json)
+    blocking(move || {
+        core.resolve(&id, &body.decision, body.by.as_deref(), body.note.as_deref())
+    })
+    .await
+    .map(Json)
+}
+
+async fn doors(
+    State(core): State<Arc<Core>>,
+) -> Result<Json<Vec<crate::executor::DoorView>>, CoreError> {
+    blocking(move || core.doors()).await.map(Json)
 }
 
 async fn audit(

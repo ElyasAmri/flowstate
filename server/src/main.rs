@@ -2,8 +2,9 @@
 //!
 //!   FLOWSTATE_DB         SQLite database path        (default: flowstate.db)
 //!   FLOWSTATE_BACKENDS   backends.json path          (default: backends.json, optional)
-//!   FLOWSTATE_API_TOKEN  bearer token for /api       (unset: no auth — dev only)
+//!   FLOWSTATE_API_TOKEN  bearer token for staff /api (unset: no auth — dev only)
 //!   FLOWSTATE_LISTEN     listen address              (default: 127.0.0.1:8080)
+//!   FLOWSTATE_WEB_DIR    built web surfaces to serve (default: web/dist, optional)
 
 use flowstate_server::api;
 use flowstate_server::effects::load_registry;
@@ -55,7 +56,24 @@ async fn main() {
         }
     });
 
-    let app = api::app(core);
+    let mut app = api::app(core);
+
+    // Serve the web surfaces (citizen page + inbox) when a build exists; the
+    // server stays API-only otherwise.
+    let web_dir =
+        std::env::var("FLOWSTATE_WEB_DIR").unwrap_or_else(|_| "web/dist".to_string());
+    if std::path::Path::new(&web_dir).join("index.html").exists() {
+        let dir = std::path::PathBuf::from(&web_dir);
+        app = app
+            .route_service(
+                "/inbox",
+                tower_http::services::ServeFile::new(dir.join("inbox.html")),
+            )
+            .fallback_service(tower_http::services::ServeDir::new(&dir));
+        println!("serving web surfaces from {web_dir} (citizen: /, inbox: /inbox)");
+    } else {
+        eprintln!("note: no web build at {web_dir}; running API-only");
+    }
 
     let addr =
         std::env::var("FLOWSTATE_LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".to_string());

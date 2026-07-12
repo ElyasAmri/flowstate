@@ -4,13 +4,15 @@
   "private": true,
   "description": "Flowstate monorepo: desktop app. (Hackathon demo assets — slide deck, video, Android slide remote — live under archive/.)",
   "workspaces": [
-    "app"
+    "app",
+    "web"
   ],
   "scripts": {
     "dev": "npm run dev -w app",
     "build": "npm run build --workspaces --if-present",
     "dev:app": "npm run dev -w app",
-    "check": "npm run check -w app",
+    "dev:web": "npm run dev -w web",
+    "check": "npm run check --workspaces --if-present",
     "test": "npm run test:unit -w app",
     "tauri": "npm run tauri -w app"
   }
