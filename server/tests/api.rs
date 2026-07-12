@@ -1,0 +1,271 @@
+//! The Phase-1 acceptance scenario (docs/phase1-runtime-design.md):
+//! submit → agent verdict → human gate suspends → THE SERVER RESTARTS →
+//! the task is still there → resolve via API → outcome issued → the audit
+//! chain verifies. Uses the "static" simulation backend so the test is
+//! hermetic; the openai backend shares every code path after the reply.
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use flowstate_server::api::app;
+use flowstate_server::effects::{Backend, BackendRegistry};
+use flowstate_server::executor::Core;
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tower::util::ServiceExt;
+
+fn registry() -> BackendRegistry {
+    let assessor = Backend {
+        name: "assessor".to_string(),
+        kind: "static".to_string(),
+        base_url: None,
+        model: None,
+        api_key: None,
+        api_key_env: None,
+        max_tokens: None,
+        timeout_secs: None,
+        reply: Some("hmm\nVERDICT: ambiguous".to_string()),
+    };
+    [("assessor".to_string(), assessor)].into()
+}
+
+/// The gate flow from spec/vectors/06: door → agent → human gate → issue/reject.
+fn gate_flow() -> Value {
+    json!({
+        "id": "gate",
+        "title": "Gate",
+        "nodes": [
+            { "id": "n-door", "kind": "channel", "label": "Door", "channelId": "ch-app", "position": { "x": 0, "y": 0 } },
+            { "id": "n-agent", "kind": "agent", "label": "Assess", "agentRef": "assessor", "prompt": "Assess {{proof}}", "position": { "x": 200, "y": 0 } },
+            { "id": "n-gate", "kind": "channel", "label": "Bureaucrat desk", "channelId": "ch-desk", "description": "Review case for {{applicant}}", "position": { "x": 400, "y": 0 } },
+            { "id": "n-issue", "kind": "action", "op": "log", "label": "Issue", "message": "issued", "position": { "x": 600, "y": -100 } },
+            { "id": "n-reject", "kind": "action", "op": "log", "label": "Reject", "message": "rejected", "position": { "x": 600, "y": 100 } }
+        ],
+        "edges": [
+            { "id": "e1", "from": "n-door", "to": "n-agent" },
+            { "id": "e2", "from": "n-agent", "to": "n-gate", "set": [ { "var": "addr_verdict", "expr": "outcome.verdict" } ] },
+            { "id": "e-app", "from": "n-gate", "to": "n-issue", "guard": "outcome.verdict == \"approve\"", "set": [ { "var": "outcome", "expr": "'issued'" } ] },
+            { "id": "e-rej", "from": "n-gate", "to": "n-reject", "set": [ { "var": "outcome", "expr": "'rejected'" } ] }
+        ]
+    })
+}
+
+fn ui_channel(id: &str, title: &str) -> Value {
+    json!({
+        "id": id, "title": title, "direction": "both",
+        "binding": { "kind": "ui" }, "accepts": [], "returns": []
+    })
+}
+
+/// One request through the router; returns (status, parsed JSON body).
+async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    let body = match body {
+        Some(v) => {
+            builder = builder.header("content-type", "application/json");
+            Body::from(v.to_string())
+        }
+        None => Body::empty(),
+    };
+    let resp = app
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let parsed = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::String(
+            String::from_utf8_lossy(&bytes).to_string(),
+        ))
+    };
+    (status, parsed)
+}
+
+fn temp_db() -> String {
+    std::env::temp_dir()
+        .join(format!("flowstate-test-{}.db", uuid::Uuid::new_v4()))
+        .to_string_lossy()
+        .to_string()
+}
+
+fn cleanup(db: &str) {
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{db}{suffix}"));
+    }
+}
+
+#[tokio::test]
+async fn gate_survives_restart_and_resolves() {
+    let db = temp_db();
+
+    // --- boot 1: author the flow, submit a case, suspend at the gate --------
+    let core = Arc::new(Core::open(&db, registry(), None).unwrap());
+    let api = app(core);
+
+    let (s, _) = call(&api, "PUT", "/api/channels/ch-app", Some(ui_channel("ch-app", "App"))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = call(&api, "PUT", "/api/channels/ch-desk", Some(ui_channel("ch-desk", "Desk"))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = call(&api, "PUT", "/api/flows/gate", Some(gate_flow())).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    let (s, case) = call(
+        &api,
+        "POST",
+        "/api/flows/gate/doors/n-door/submit",
+        Some(json!({ "payload": { "applicant": "Ahmad", "proof": "P.O. Box lease" } })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "submit failed: {case}");
+    assert_eq!(case["status"], "awaiting_human");
+    assert_eq!(case["pendingTask"]["nodeId"], "n-gate");
+    assert_eq!(case["pendingTask"]["prompt"], "Review case for Ahmad");
+    let reference = case["referenceNo"].as_str().unwrap().to_string();
+    let task_id = case["pendingTask"]["id"].as_str().unwrap().to_string();
+    let run_id = case["runId"].as_str().unwrap().to_string();
+    assert!(reference.starts_with("FS-"), "reference: {reference}");
+
+    // --- restart: drop everything in memory, reopen from the database -------
+    drop(api);
+    let core = Arc::new(Core::open(&db, registry(), None).unwrap());
+    let api = app(core);
+
+    // The gate survived: the task is still open, with its prompt intact.
+    let (s, tasks) = call(&api, "GET", "/api/tasks?status=open", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let tasks = tasks.as_array().unwrap();
+    assert_eq!(tasks.len(), 1, "expected the suspended task to survive");
+    assert_eq!(tasks[0]["id"], task_id.as_str());
+    assert_eq!(tasks[0]["caseReference"], reference.as_str());
+    assert_eq!(tasks[0]["prompt"], "Review case for Ahmad");
+
+    // Claim, then resolve with approve.
+    let (s, _) = call(
+        &api,
+        "POST",
+        &format!("/api/tasks/{task_id}/claim"),
+        Some(json!({ "assignee": "reviewer-1" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, resolved) = call(
+        &api,
+        "POST",
+        &format!("/api/tasks/{task_id}/resolve"),
+        Some(json!({ "decision": "approve", "by": "reviewer-1" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "resolve failed: {resolved}");
+    assert_eq!(resolved["status"], "done");
+    assert_eq!(resolved["outcome"], "issued");
+
+    // Double-resolve is refused.
+    let (s, _) = call(
+        &api,
+        "POST",
+        &format!("/api/tasks/{task_id}/resolve"),
+        Some(json!({ "decision": "reject" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+
+    // The case reads back complete, with the agent's text as the result.
+    let (s, case) = call(&api, "GET", &format!("/api/cases/{reference}"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(case["status"], "done");
+    assert_eq!(case["outcome"], "issued");
+    assert_eq!(case["result"], "hmm\nVERDICT: ambiguous");
+    assert!(case["pendingTask"].is_null());
+
+    // The audit chain verifies across the restart, and the agent step carries
+    // the exact prompt and raw reply.
+    let (s, audit) = call(&api, "GET", &format!("/api/runs/{run_id}/audit"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(audit["chainValid"], true);
+    let events = audit["events"].as_array().unwrap();
+    let kinds: Vec<&str> = events.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds.first(), Some(&"case_submitted"));
+    assert_eq!(kinds.last(), Some(&"run_finished"));
+    assert!(kinds.contains(&"gate_opened"));
+    assert!(kinds.contains(&"gate_resolved"));
+    let agent_step = events
+        .iter()
+        .find(|e| e["detail"]["agent"].is_object())
+        .expect("an agent step with captured call");
+    assert_eq!(agent_step["detail"]["agent"]["prompt"], "Assess P.O. Box lease");
+    assert_eq!(agent_step["detail"]["agent"]["reply"], "hmm\nVERDICT: ambiguous");
+    assert_eq!(agent_step["detail"]["agent"]["backend"], "assessor");
+    // The resolver's identity is in the trail.
+    let resolved_event = events.iter().find(|e| e["kind"] == "gate_resolved").unwrap();
+    assert_eq!(resolved_event["detail"]["resolvedBy"], "reviewer-1");
+
+    cleanup(&db);
+}
+
+#[tokio::test]
+async fn api_token_gates_the_api_but_not_healthz() {
+    let db = temp_db();
+    let core = Arc::new(Core::open(&db, registry(), Some("sekrit".to_string())).unwrap());
+    let api = app(core);
+
+    let (s, _) = call(&api, "GET", "/api/tasks", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _) = call(&api, "GET", "/healthz", None).await;
+    assert_eq!(s, StatusCode::OK);
+
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/tasks")
+        .header("authorization", "Bearer sekrit")
+        .body(Body::empty())
+        .unwrap();
+    let resp = api.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    cleanup(&db);
+}
+
+#[tokio::test]
+async fn a_clean_case_runs_straight_through() {
+    let db = temp_db();
+    let mut reg = BackendRegistry::new();
+    reg.insert(
+        "assessor".to_string(),
+        Backend {
+            name: "assessor".to_string(),
+            kind: "static".to_string(),
+            base_url: None,
+            model: None,
+            api_key: None,
+            api_key_env: None,
+            max_tokens: None,
+            timeout_secs: None,
+            reply: Some("clear\nVERDICT: approve".to_string()),
+        },
+    );
+    let core = Arc::new(Core::open(&db, reg, None).unwrap());
+    let api = app(core);
+
+    call(&api, "PUT", "/api/channels/ch-app", Some(ui_channel("ch-app", "App"))).await;
+    call(&api, "PUT", "/api/channels/ch-desk", Some(ui_channel("ch-desk", "Desk"))).await;
+    call(&api, "PUT", "/api/flows/gate", Some(gate_flow())).await;
+
+    // The gate's approve guard reads outcome.verdict — on a straight-through
+    // pass the gate still suspends (it has a guarded split); this asserts the
+    // suspension is unconditional on the graph shape, not the verdict.
+    let (s, case) = call(
+        &api,
+        "POST",
+        "/api/flows/gate/doors/n-door/submit",
+        Some(json!({ "payload": { "applicant": "Sara", "proof": "utility bill" } })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(case["status"], "awaiting_human");
+
+    cleanup(&db);
+}

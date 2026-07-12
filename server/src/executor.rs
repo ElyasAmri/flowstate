@@ -1,0 +1,576 @@
+//! The durable executor: wraps the deterministic engine with persistence.
+//!
+//! Every run segment (submit, or a gate resolution) executes the in-memory
+//! engine, then persists atomically: the trace as hash-chained `run_events`
+//! (agent steps carry the exact prompt and raw reply), the run snapshot
+//! (vars/status/result), the case status, and a durable `human_tasks` row
+//! when the run suspends. A restarted process rebuilds the suspended run
+//! from that snapshot (`FlowRun::restore`) — nothing lives only in memory.
+//!
+//! Concurrency model (M2): one process, one SQLite connection behind a
+//! mutex; the engine (including agent HTTP calls) runs outside the lock.
+//! A resolve reserves its task in a short first transaction, so a concurrent
+//! double-resolve loses cleanly with a conflict. Crash *between* the reserve
+//! and the final write leaves the task resolved but the run awaiting — the
+//! M3 job queue (re-runnable jobs, Postgres SKIP LOCKED) closes that window.
+
+use crate::effects::{AgentCall, BackendRegistry, ServerEffects};
+use crate::engine::{FlowRun, Pending, RunContext, RunStatus};
+use crate::model::{ChannelDefinition, FlowDefinition, Value};
+use crate::store;
+use rusqlite::Connection;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use uuid::Uuid;
+
+pub struct Core {
+    conn: Mutex<Connection>,
+    pub backends: BackendRegistry,
+    /// When set, /api requests must carry `Authorization: Bearer <token>`.
+    pub api_token: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum CoreError {
+    NotFound(String),
+    Conflict(String),
+    BadRequest(String),
+    Internal(String),
+}
+
+impl From<rusqlite::Error> for CoreError {
+    fn from(e: rusqlite::Error) -> Self {
+        CoreError::Internal(format!("db: {e}"))
+    }
+}
+impl From<serde_json::Error> for CoreError {
+    fn from(e: serde_json::Error) -> Self {
+        CoreError::Internal(format!("json: {e}"))
+    }
+}
+
+type CoreResult<T> = Result<T, CoreError>;
+
+// --- API views -----------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskView {
+    pub id: String,
+    pub case_reference: String,
+    pub node_id: String,
+    pub label: String,
+    pub prompt: String,
+    pub status: String,
+    pub assignee: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaseView {
+    pub reference_no: String,
+    pub flow_id: String,
+    pub status: String,
+    /// The flow's `outcome` variable, when it set one (e.g. issued/rejected).
+    pub outcome: Option<String>,
+    /// The citizen-facing result message, if the flow produced one.
+    pub result: String,
+    pub error: Option<String>,
+    pub pending_task: Option<TaskView>,
+    pub run_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEvent {
+    pub seq: i64,
+    pub kind: String,
+    pub node_id: Option<String>,
+    pub detail: serde_json::Value,
+    pub hash: String,
+    pub prev_hash: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditView {
+    pub run_id: String,
+    pub chain_valid: bool,
+    pub events: Vec<AuditEvent>,
+}
+
+// --- event hashing ---------------------------------------------------------------
+
+/// Chain hash: sha256(prev_hash ‖ seq ‖ kind ‖ node_id ‖ detail-json), hex.
+/// The genesis event's prev_hash is "".
+fn event_hash(prev: &str, seq: i64, kind: &str, node_id: Option<&str>, detail: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(prev.as_bytes());
+    h.update(seq.to_string().as_bytes());
+    h.update(b"\n");
+    h.update(kind.as_bytes());
+    h.update(b"\n");
+    h.update(node_id.unwrap_or("").as_bytes());
+    h.update(b"\n");
+    h.update(detail.as_bytes());
+    hex::encode(h.finalize())
+}
+
+/// Appends events for one run segment, continuing the stored chain.
+struct EventWriter {
+    run_id: String,
+    seq: i64,
+    prev: String,
+}
+
+impl EventWriter {
+    fn append(
+        &mut self,
+        conn: &Connection,
+        kind: &str,
+        node_id: Option<&str>,
+        detail: serde_json::Value,
+    ) -> CoreResult<()> {
+        let detail_str = detail.to_string();
+        let hash = event_hash(&self.prev, self.seq, kind, node_id, &detail_str);
+        store::append_event(
+            conn,
+            &self.run_id,
+            self.seq,
+            kind,
+            node_id,
+            &detail_str,
+            &hash,
+            &self.prev,
+        )?;
+        self.prev = hash;
+        self.seq += 1;
+        Ok(())
+    }
+}
+
+// --- the core ---------------------------------------------------------------------
+
+impl Core {
+    pub fn open(
+        db_path: &str,
+        backends: BackendRegistry,
+        api_token: Option<String>,
+    ) -> CoreResult<Self> {
+        let conn = store::open(db_path)?;
+        Ok(Core {
+            conn: Mutex::new(conn),
+            backends,
+            api_token,
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    // --- flows / channels -------------------------------------------------------
+
+    pub fn put_flow(&self, flow: &FlowDefinition) -> CoreResult<()> {
+        store::put_flow(&self.lock(), &flow.id, &serde_json::to_string(flow)?)?;
+        Ok(())
+    }
+
+    pub fn get_flow(&self, id: &str) -> CoreResult<FlowDefinition> {
+        let raw = store::get_flow(&self.lock(), id)?
+            .ok_or_else(|| CoreError::NotFound(format!("flow {id:?} not found")))?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    pub fn list_flows(&self) -> CoreResult<Vec<FlowDefinition>> {
+        store::list_flows(&self.lock())?
+            .iter()
+            .map(|raw| serde_json::from_str(raw).map_err(CoreError::from))
+            .collect()
+    }
+
+    pub fn put_channel(&self, channel: &ChannelDefinition) -> CoreResult<()> {
+        store::put_channel(&self.lock(), &channel.id, &serde_json::to_string(channel)?)?;
+        Ok(())
+    }
+
+    pub fn list_channels(&self) -> CoreResult<Vec<ChannelDefinition>> {
+        store::list_channels(&self.lock())?
+            .iter()
+            .map(|raw| serde_json::from_str(raw).map_err(CoreError::from))
+            .collect()
+    }
+
+    /// Everything a run can reach: the channel registry plus all stored flows
+    /// (for nested-flow channels). Loaded up front; fine at pilot scale.
+    fn run_context(&self) -> CoreResult<RunContext> {
+        let channels = self
+            .list_channels()?
+            .into_iter()
+            .map(|c| (c.id.clone(), c))
+            .collect();
+        let flows = self
+            .list_flows()?
+            .into_iter()
+            .map(|f| (f.id.clone(), f))
+            .collect();
+        Ok(RunContext { channels, flows })
+    }
+
+    // --- submit -------------------------------------------------------------------
+
+    pub fn submit(
+        &self,
+        flow_id: &str,
+        door_id: &str,
+        payload: BTreeMap<String, Value>,
+    ) -> CoreResult<CaseView> {
+        // Read phase (short lock): load definitions, validate the door.
+        let flow = self.get_flow(flow_id)?;
+        let door = flow
+            .nodes
+            .iter()
+            .find(|n| n.id == door_id && n.kind == "channel")
+            .ok_or_else(|| {
+                CoreError::BadRequest(format!(
+                    "flow {flow_id:?} has no channel node {door_id:?} to submit to"
+                ))
+            })?;
+        let ctx = self.run_context()?;
+
+        // Execute (no lock): the engine walks the flow; agent calls may block.
+        let mut effects = ServerEffects::new(&self.backends);
+        let mut engine = FlowRun::new(flow.clone());
+        engine.start(&mut effects, Some(&ctx), &door.id.clone(), &payload);
+
+        // Write phase: persist the whole segment atomically.
+        let case_id = Uuid::new_v4().to_string();
+        let reference = new_reference();
+        let run_id = Uuid::new_v4().to_string();
+        {
+            let mut guard = self.lock();
+            let tx = guard.transaction().map_err(CoreError::from)?;
+            store::create_case(
+                &tx,
+                &case_id,
+                &reference,
+                flow_id,
+                &serde_json::to_string(&payload)?,
+                "running",
+            )?;
+            store::create_run(&tx, &run_id, &case_id, flow_id, door_id)?;
+            let mut writer = EventWriter {
+                run_id: run_id.clone(),
+                seq: 0,
+                prev: String::new(),
+            };
+            writer.append(
+                &tx,
+                "case_submitted",
+                Some(door_id),
+                serde_json::json!({ "payload": payload, "flowId": flow_id }),
+            )?;
+            persist_segment(&tx, &mut writer, &case_id, &engine, effects.calls)?;
+            save_snapshot(&tx, &run_id, &case_id, &engine, writer.seq)?;
+            tx.commit().map_err(CoreError::from)?;
+        }
+        self.case_by_reference(&reference)
+    }
+
+    // --- resolve --------------------------------------------------------------------
+
+    pub fn resolve(
+        &self,
+        task_id: &str,
+        decision: &str,
+        resolved_by: Option<&str>,
+    ) -> CoreResult<CaseView> {
+        if decision != "approve" && decision != "reject" {
+            return Err(CoreError::BadRequest(format!(
+                "decision must be \"approve\" or \"reject\", got {decision:?}"
+            )));
+        }
+
+        // Reserve phase: mark the task resolved so a concurrent resolve of the
+        // same task loses with a conflict, and snapshot what the run needs.
+        let (task, run) = {
+            let mut guard = self.lock();
+            let tx = guard.transaction().map_err(CoreError::from)?;
+            let task = store::get_task(&tx, task_id)?
+                .ok_or_else(|| CoreError::NotFound(format!("task {task_id:?} not found")))?;
+            if !store::resolve_task(&tx, task_id, decision, resolved_by)? {
+                return Err(CoreError::Conflict(format!(
+                    "task {task_id:?} is already resolved"
+                )));
+            }
+            let run = store::get_run(&tx, &task.run_id)?
+                .ok_or_else(|| CoreError::Internal(format!("run {} missing", task.run_id)))?;
+            if run.status != "awaiting" {
+                return Err(CoreError::Conflict(format!(
+                    "run {} is {}, not awaiting",
+                    run.id, run.status
+                )));
+            }
+            tx.commit().map_err(CoreError::from)?;
+            (task, run)
+        };
+
+        // Execute (no lock): rebuild the suspended run and resume it.
+        let flow = self.get_flow(&run.flow_id)?;
+        let ctx = self.run_context()?;
+        let vars: BTreeMap<String, Value> = serde_json::from_str(&run.vars)?;
+        let mut engine = FlowRun::restore(
+            flow,
+            Some(run.entry_node_id.clone()),
+            vars,
+            run.result.clone(),
+            Pending {
+                node_id: task.node_id.clone(),
+                label: task.label.clone(),
+                prompt: task.prompt.clone(),
+            },
+        );
+        let mut effects = ServerEffects::new(&self.backends);
+        engine.resolve(&mut effects, Some(&ctx), decision);
+
+        // Write phase: continue the event chain and persist the new segment.
+        {
+            let mut guard = self.lock();
+            let tx = guard.transaction().map_err(CoreError::from)?;
+            let prev = store::last_event_hash(&tx, &run.id)?.unwrap_or_default();
+            let mut writer = EventWriter {
+                run_id: run.id.clone(),
+                seq: run.event_count,
+                prev,
+            };
+            writer.append(
+                &tx,
+                "gate_resolved",
+                Some(&task.node_id),
+                serde_json::json!({
+                    "taskId": task_id,
+                    "decision": decision,
+                    "resolvedBy": resolved_by,
+                }),
+            )?;
+            persist_segment(&tx, &mut writer, &task.case_id, &engine, effects.calls)?;
+            save_snapshot(&tx, &run.id, &task.case_id, &engine, writer.seq)?;
+            tx.commit().map_err(CoreError::from)?;
+        }
+        let reference = store::case_reference(&self.lock(), &task.case_id)?
+            .ok_or_else(|| CoreError::Internal("case vanished".to_string()))?;
+        self.case_by_reference(&reference)
+    }
+
+    // --- reads ----------------------------------------------------------------------
+
+    pub fn case_by_reference(&self, reference: &str) -> CoreResult<CaseView> {
+        let guard = self.lock();
+        let case = store::get_case_by_reference(&guard, reference)?
+            .ok_or_else(|| CoreError::NotFound(format!("case {reference:?} not found")))?;
+        let run = store::get_run_for_case(&guard, &case.id)?
+            .ok_or_else(|| CoreError::Internal(format!("case {reference:?} has no run")))?;
+        let vars: BTreeMap<String, Value> = serde_json::from_str(&run.vars)?;
+        let outcome = match vars.get("outcome") {
+            Some(Value::Str(s)) => Some(s.clone()),
+            _ => None,
+        };
+        let pending = store::open_task_for_case(&guard, &case.id)?
+            .map(|t| task_view(&guard, t))
+            .transpose()?;
+        Ok(CaseView {
+            reference_no: case.reference_no,
+            flow_id: case.flow_id,
+            status: case.status,
+            outcome,
+            result: run.result,
+            error: (!run.error.is_empty()).then_some(run.error),
+            pending_task: pending,
+            run_id: run.id,
+        })
+    }
+
+    pub fn tasks(&self, status: &str) -> CoreResult<Vec<TaskView>> {
+        let guard = self.lock();
+        store::list_tasks(&guard, status)?
+            .into_iter()
+            .map(|t| task_view(&guard, t))
+            .collect()
+    }
+
+    pub fn claim(&self, task_id: &str, assignee: &str) -> CoreResult<TaskView> {
+        let guard = self.lock();
+        if !store::claim_task(&guard, task_id, assignee)? {
+            return Err(CoreError::Conflict(format!(
+                "task {task_id:?} is not open (already claimed or resolved)"
+            )));
+        }
+        let task = store::get_task(&guard, task_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("task {task_id:?} not found")))?;
+        task_view(&guard, task)
+    }
+
+    /// The full event chain for a run, with the hash chain re-verified.
+    pub fn audit(&self, run_id: &str) -> CoreResult<AuditView> {
+        let guard = self.lock();
+        if store::get_run(&guard, run_id)?.is_none() {
+            return Err(CoreError::NotFound(format!("run {run_id:?} not found")));
+        }
+        let rows = store::list_events(&guard, run_id)?;
+        let mut prev = String::new();
+        let mut chain_valid = true;
+        let mut events = Vec::with_capacity(rows.len());
+        for row in rows {
+            let recomputed =
+                event_hash(&prev, row.seq, &row.kind, row.node_id.as_deref(), &row.detail);
+            if row.prev_hash != prev || row.hash != recomputed {
+                chain_valid = false;
+            }
+            prev = row.hash.clone();
+            events.push(AuditEvent {
+                seq: row.seq,
+                kind: row.kind,
+                node_id: row.node_id,
+                detail: serde_json::from_str(&row.detail).unwrap_or(serde_json::Value::Null),
+                hash: row.hash,
+                prev_hash: row.prev_hash,
+                created_at: row.created_at,
+            });
+        }
+        Ok(AuditView {
+            run_id: run_id.to_string(),
+            chain_valid,
+            events,
+        })
+    }
+}
+
+/// Public case reference: short, uppercase, no ambiguity with run/case ids.
+fn new_reference() -> String {
+    let id = Uuid::new_v4().simple().to_string().to_uppercase();
+    format!("FS-{}", &id[..8])
+}
+
+fn task_view(conn: &Connection, t: store::TaskRow) -> CoreResult<TaskView> {
+    let reference = store::case_reference(conn, &t.case_id)?
+        .ok_or_else(|| CoreError::Internal(format!("task {} has no case", t.id)))?;
+    Ok(TaskView {
+        id: t.id,
+        case_reference: reference,
+        node_id: t.node_id,
+        label: t.label,
+        prompt: t.prompt,
+        status: t.status,
+        assignee: t.assignee,
+        created_at: t.created_at,
+    })
+}
+
+/// Persist one engine segment: each trace entry becomes a `step` event (agent
+/// steps enriched with the captured backend/model/prompt/raw reply), then the
+/// terminal state: a durable task on suspension, or the finished/failed event.
+fn persist_segment(
+    conn: &Connection,
+    writer: &mut EventWriter,
+    case_id: &str,
+    engine: &FlowRun,
+    calls: Vec<AgentCall>,
+) -> CoreResult<()> {
+    let mut calls = calls.into_iter();
+    for entry in &engine.trace {
+        let mut detail = serde_json::json!({
+            "label": entry.label,
+            "kind": entry.kind,
+            "detail": entry.detail,
+        });
+        if entry.kind == "agent" {
+            if let Some(call) = calls.next() {
+                detail["agent"] = serde_json::to_value(&call)?;
+            }
+        }
+        writer.append(conn, "step", Some(&entry.node_id), detail)?;
+    }
+    match engine.status {
+        RunStatus::Awaiting => {
+            let pending = engine
+                .pending
+                .as_ref()
+                .ok_or_else(|| CoreError::Internal("awaiting with no pending gate".into()))?;
+            let task_id = Uuid::new_v4().to_string();
+            store::create_task(
+                conn,
+                &task_id,
+                &writer.run_id,
+                case_id,
+                &pending.node_id,
+                &pending.label,
+                &pending.prompt,
+            )?;
+            writer.append(
+                conn,
+                "gate_opened",
+                Some(&pending.node_id),
+                serde_json::json!({
+                    "taskId": task_id,
+                    "label": pending.label,
+                    "prompt": pending.prompt,
+                }),
+            )?;
+        }
+        RunStatus::Done => {
+            writer.append(
+                conn,
+                "run_finished",
+                None,
+                serde_json::json!({ "result": engine.result, "vars": engine.vars }),
+            )?;
+        }
+        RunStatus::Error => {
+            writer.append(
+                conn,
+                "run_failed",
+                None,
+                serde_json::json!({ "error": engine.error }),
+            )?;
+        }
+        RunStatus::Running | RunStatus::Idle => {
+            return Err(CoreError::Internal(format!(
+                "engine segment ended in unexpected status {}",
+                engine.status.as_str()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Map engine → (run status, case status) and store the run snapshot.
+fn save_snapshot(
+    conn: &Connection,
+    run_id: &str,
+    case_id: &str,
+    engine: &FlowRun,
+    event_count: i64,
+) -> CoreResult<()> {
+    let (run_status, case_status) = match engine.status {
+        RunStatus::Awaiting => ("awaiting", "awaiting_human"),
+        RunStatus::Done => ("done", "done"),
+        RunStatus::Error => ("error", "failed"),
+        RunStatus::Running | RunStatus::Idle => ("running", "running"),
+    };
+    store::save_run_state(
+        conn,
+        run_id,
+        run_status,
+        engine.current_id.as_deref(),
+        &serde_json::to_string(&engine.vars)?,
+        &engine.result,
+        &engine.error,
+        event_count,
+    )?;
+    store::set_case_status(conn, case_id, case_status)?;
+    Ok(())
+}

@@ -1,0 +1,201 @@
+//! Production side effects for the runtime service.
+//!
+//! Agent contract v2 (first slice): the node's `agentRef` selects a named
+//! backend from the registry — no hardcoded model. Every call is captured
+//! (backend, model, exact prompt, raw reply) so the executor can write it
+//! into the audit trail. Shell actions are refused: the runtime service gets
+//! typed connectors, not arbitrary command strings (see ROADMAP Phase 3).
+
+use crate::engine::Effects;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+/// One backend entry, same shape as the desktop app's `.maestro/backends.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Backend {
+    pub name: String,
+    /// "openai" (chat-completions contract; Fanar, vLLM, any compatible
+    /// server) or "static" (a fixed reply — the simulation backend used by
+    /// dry-runs and tests; never call it production).
+    #[serde(default = "default_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    /// kind = "static": the canned reply text.
+    #[serde(default)]
+    pub reply: Option<String>,
+}
+
+fn default_kind() -> String {
+    "openai".to_string()
+}
+
+pub type BackendRegistry = BTreeMap<String, Backend>;
+
+/// Load a registry from a JSON array file (the backends.json shape).
+pub fn load_registry(path: &str) -> Result<BackendRegistry, String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
+    let list: Vec<Backend> =
+        serde_json::from_str(&raw).map_err(|e| format!("parsing {path}: {e}"))?;
+    Ok(list.into_iter().map(|b| (b.name.clone(), b)).collect())
+}
+
+/// A captured agent call, for the audit trail.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCall {
+    pub backend: String,
+    pub model: Option<String>,
+    pub prompt: String,
+    pub reply: String,
+}
+
+/// Effects wired to the backend registry. Owns the audit capture for one run
+/// segment; the executor drains `calls` after the engine returns.
+pub struct ServerEffects<'a> {
+    pub backends: &'a BackendRegistry,
+    pub calls: Vec<AgentCall>,
+}
+
+impl<'a> ServerEffects<'a> {
+    pub fn new(backends: &'a BackendRegistry) -> Self {
+        ServerEffects {
+            backends,
+            calls: Vec::new(),
+        }
+    }
+
+    /// `agentRef` names the backend; with no ref, a backend named "default";
+    /// with a single registered backend, that one.
+    fn select(&self, agent_ref: Option<&str>) -> Result<&Backend, String> {
+        if let Some(name) = agent_ref {
+            return self
+                .backends
+                .get(name)
+                .ok_or_else(|| format!("no backend named {name:?} in the registry"));
+        }
+        if let Some(b) = self.backends.get("default") {
+            return Ok(b);
+        }
+        if self.backends.len() == 1 {
+            return Ok(self.backends.values().next().unwrap());
+        }
+        Err("agent node has no agentRef and the registry has no \"default\" backend".to_string())
+    }
+}
+
+impl Effects for ServerEffects<'_> {
+    fn run_shell(&mut self, _command: &str) -> Result<(i64, String), String> {
+        Err(
+            "shell actions are not available in the runtime service; \
+             they are replaced by typed connectors (ROADMAP Phase 3)"
+                .to_string(),
+        )
+    }
+
+    fn run_agent(&mut self, prompt: &str, agent_ref: Option<&str>) -> Result<String, String> {
+        let backend = self.select(agent_ref)?;
+        let reply = match backend.kind.as_str() {
+            "static" => backend
+                .reply
+                .clone()
+                .ok_or_else(|| format!("static backend {:?} has no reply", backend.name))?,
+            "openai" => chat_completion(backend, prompt)?,
+            other => return Err(format!("backend {:?}: unknown kind {other:?}", backend.name)),
+        };
+        self.calls.push(AgentCall {
+            backend: backend.name.clone(),
+            model: backend.model.clone(),
+            prompt: prompt.to_string(),
+            reply: reply.clone(),
+        });
+        Ok(reply)
+    }
+}
+
+#[derive(Deserialize)]
+struct ChatResp {
+    choices: Vec<Choice>,
+}
+#[derive(Deserialize)]
+struct Choice {
+    message: ChatMsg,
+}
+#[derive(Deserialize)]
+struct ChatMsg {
+    content: Option<String>,
+}
+
+/// One OpenAI-compatible chat-completions call, with a hard timeout so a hung
+/// backend can never hang a run. (Bounded retries land with the M3 job queue,
+/// where a retry is a re-enqueued job rather than an inline loop.)
+fn chat_completion(backend: &Backend, prompt: &str) -> Result<String, String> {
+    let base = backend
+        .base_url
+        .as_deref()
+        .ok_or_else(|| format!("backend {:?} has no base_url", backend.name))?;
+    let model = backend
+        .model
+        .as_deref()
+        .ok_or_else(|| format!("backend {:?} has no model", backend.name))?;
+    let key = resolve_key(backend)?;
+    let url = format!("{}/chat/completions", base.trim_end_matches('/'));
+    let body = serde_json::json!({
+        "model": model,
+        "messages": [{ "role": "user", "content": prompt }],
+        "max_tokens": backend.max_tokens.unwrap_or(1024),
+        "temperature": 0,
+    });
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(backend.timeout_secs.unwrap_or(60)))
+        .build()
+        .map_err(|e| format!("building http client: {e}"))?;
+    let resp = client
+        .post(&url)
+        .bearer_auth(key)
+        .json(&body)
+        .send()
+        .map_err(|e| format!("backend {:?} request failed: {e}", backend.name))?;
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let detail = resp.text().unwrap_or_default();
+        return Err(format!("backend {:?} returned {code}: {detail}", backend.name));
+    }
+    let parsed: ChatResp = resp
+        .json()
+        .map_err(|e| format!("decoding backend {:?} response: {e}", backend.name))?;
+    parsed
+        .choices
+        .into_iter()
+        .next()
+        .and_then(|c| c.message.content)
+        .ok_or_else(|| format!("backend {:?} response had no content", backend.name))
+}
+
+/// Resolve a backend's API key: inline, else the named environment variable.
+/// (No `.env.local` fallback here — the service takes secrets from its
+/// environment, the standard for deployed processes.)
+fn resolve_key(backend: &Backend) -> Result<String, String> {
+    if let Some(k) = &backend.api_key {
+        return Ok(k.clone());
+    }
+    if let Some(env_name) = &backend.api_key_env {
+        return std::env::var(env_name)
+            .map_err(|_| format!("API key env {env_name} not set for backend {:?}", backend.name));
+    }
+    Err(format!(
+        "backend {:?} has no api_key or api_key_env",
+        backend.name
+    ))
+}

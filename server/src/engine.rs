@@ -126,6 +126,27 @@ impl FlowRun {
         }
     }
 
+    /// Rebuild a run suspended at a human gate from persisted state, so a
+    /// restarted process can `resolve()` it. The trace starts empty: the
+    /// caller persists trace entries as they are produced and treats the
+    /// restored run's trace as a delta.
+    pub fn restore(
+        flow: FlowDefinition,
+        entry_id: Option<String>,
+        vars: BTreeMap<String, Value>,
+        result: String,
+        pending: Pending,
+    ) -> Self {
+        let mut run = FlowRun::new(flow);
+        run.vars = vars;
+        run.result = result;
+        run.entry_id = entry_id;
+        run.current_id = Some(pending.node_id.clone());
+        run.pending = Some(pending);
+        run.status = RunStatus::Awaiting;
+        run
+    }
+
     fn outgoing(&self, id: &str) -> Vec<FlowEdge> {
         self.flow
             .edges

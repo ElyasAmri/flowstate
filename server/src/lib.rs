@@ -7,6 +7,10 @@
 //! execution (Postgres, queue, timers, API) builds on this core; see
 //! `docs/phase1-runtime-design.md`.
 
+pub mod api;
+pub mod effects;
 pub mod engine;
+pub mod executor;
 pub mod expr;
 pub mod model;
+pub mod store;

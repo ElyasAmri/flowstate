@@ -60,7 +60,14 @@ required for every semantics change.
   an in-memory promise. Resolution is an API call; the engine resumes from
   the event log.
 
-## Data model (Postgres)
+## Data model
+
+> **M2 resolution:** shipped on **SQLite** (rusqlite, bundled — zero system
+> dependencies, air-gap friendly) behind the `store` seam, because neither the
+> dev machine nor the smallest target installs have Postgres. Postgres lands
+> with M3, where the concurrent job queue actually needs `SKIP LOCKED`; the
+> schema below is written as portable SQL and `server/src/store.rs` is the
+> only file that changes.
 
 | Table | Key columns |
 | --- | --- |
@@ -114,10 +121,13 @@ from the studio, not something the server consumes.
 
 1. **M1 — deterministic spine.** Schema + engine walking action/decision/
    channel nodes headless (effects stubbed), golden vectors green on both
-   interpreters. *Exit: a vector-driven flow runs via `curl`.*
+   interpreters. *Exit: a vector-driven flow runs via `curl`.* ✅
 2. **M2 — durable gates + agent v2.** Human tasks survive restart; agent
    calls through the backend registry with structured output and timeouts.
-   *Exit: the acceptance scenario minus timers.*
+   *Exit: the acceptance scenario minus timers.* ✅ (registry selection via
+   `agentRef`, per-call timeout, audit capture of prompt/raw reply, and the
+   restart acceptance test are in; **structured output and the uncertainty
+   escalation hook remain open** and move to M3's scope.)
 3. **M3 — timers + concurrency.** Timer node end-to-end; N concurrent runs;
    retry/backoff proven by fault injection. *Exit: kill -9 mid-run loses
    nothing.*

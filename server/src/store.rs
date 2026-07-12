@@ -1,0 +1,432 @@
+//! SQLite persistence. Free functions over a `rusqlite::Connection` so the
+//! executor can compose them inside one transaction. This module is the
+//! database seam: the schema is portable SQL, and swapping in Postgres (for
+//! M3's concurrent `SKIP LOCKED` queue) replaces this file plus the
+//! connection type, nothing above it.
+
+use rusqlite::{params, Connection, OptionalExtension, Result};
+
+/// Idempotent schema. Proper migration tooling arrives with the Postgres
+/// switch; until then additive changes use `IF NOT EXISTS` / `ALTER TABLE`.
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS flows (
+  id          TEXT PRIMARY KEY,
+  definition  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS channels (
+  id          TEXT PRIMARY KEY,
+  definition  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS cases (
+  id            TEXT PRIMARY KEY,
+  reference_no  TEXT NOT NULL UNIQUE,
+  flow_id       TEXT NOT NULL,
+  payload       TEXT NOT NULL,
+  status        TEXT NOT NULL,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS runs (
+  id             TEXT PRIMARY KEY,
+  case_id        TEXT NOT NULL REFERENCES cases(id),
+  flow_id        TEXT NOT NULL,
+  entry_node_id  TEXT NOT NULL,
+  status         TEXT NOT NULL,
+  current_node   TEXT,
+  vars           TEXT NOT NULL,
+  result         TEXT NOT NULL DEFAULT '',
+  error          TEXT NOT NULL DEFAULT '',
+  event_count    INTEGER NOT NULL DEFAULT 0,
+  created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS run_events (
+  run_id      TEXT NOT NULL REFERENCES runs(id),
+  seq         INTEGER NOT NULL,
+  kind        TEXT NOT NULL,
+  node_id     TEXT,
+  detail      TEXT NOT NULL,
+  hash        TEXT NOT NULL,
+  prev_hash   TEXT NOT NULL,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (run_id, seq)
+);
+CREATE TABLE IF NOT EXISTS human_tasks (
+  id           TEXT PRIMARY KEY,
+  run_id       TEXT NOT NULL REFERENCES runs(id),
+  case_id      TEXT NOT NULL REFERENCES cases(id),
+  node_id      TEXT NOT NULL,
+  label        TEXT NOT NULL,
+  prompt       TEXT NOT NULL,
+  status       TEXT NOT NULL,
+  assignee     TEXT,
+  decision     TEXT,
+  resolved_by  TEXT,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  resolved_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON human_tasks(status);
+CREATE INDEX IF NOT EXISTS idx_cases_reference ON cases(reference_no);
+";
+
+pub fn open(path: &str) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.execute_batch(SCHEMA)?;
+    Ok(conn)
+}
+
+// --- flows / channels ---------------------------------------------------------
+
+pub fn put_flow(conn: &Connection, id: &str, definition: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO flows (id, definition) VALUES (?1, ?2)
+         ON CONFLICT(id) DO UPDATE SET definition = ?2, updated_at = datetime('now')",
+        params![id, definition],
+    )?;
+    Ok(())
+}
+
+pub fn get_flow(conn: &Connection, id: &str) -> Result<Option<String>> {
+    conn.query_row("SELECT definition FROM flows WHERE id = ?1", params![id], |r| {
+        r.get(0)
+    })
+    .optional()
+}
+
+pub fn list_flows(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT definition FROM flows ORDER BY id")?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    rows.collect()
+}
+
+pub fn put_channel(conn: &Connection, id: &str, definition: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO channels (id, definition) VALUES (?1, ?2)
+         ON CONFLICT(id) DO UPDATE SET definition = ?2, updated_at = datetime('now')",
+        params![id, definition],
+    )?;
+    Ok(())
+}
+
+pub fn list_channels(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT definition FROM channels ORDER BY id")?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    rows.collect()
+}
+
+// --- cases / runs ---------------------------------------------------------------
+
+pub struct CaseRow {
+    pub id: String,
+    pub reference_no: String,
+    pub flow_id: String,
+    pub status: String,
+}
+
+pub fn create_case(
+    conn: &Connection,
+    id: &str,
+    reference_no: &str,
+    flow_id: &str,
+    payload_json: &str,
+    status: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO cases (id, reference_no, flow_id, payload, status) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, reference_no, flow_id, payload_json, status],
+    )?;
+    Ok(())
+}
+
+pub fn set_case_status(conn: &Connection, case_id: &str, status: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE cases SET status = ?2, updated_at = datetime('now') WHERE id = ?1",
+        params![case_id, status],
+    )?;
+    Ok(())
+}
+
+pub fn case_reference(conn: &Connection, case_id: &str) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT reference_no FROM cases WHERE id = ?1",
+        params![case_id],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+pub fn get_case_by_reference(conn: &Connection, reference: &str) -> Result<Option<CaseRow>> {
+    conn.query_row(
+        "SELECT id, reference_no, flow_id, status FROM cases WHERE reference_no = ?1",
+        params![reference],
+        |r| {
+            Ok(CaseRow {
+                id: r.get(0)?,
+                reference_no: r.get(1)?,
+                flow_id: r.get(2)?,
+                status: r.get(3)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub struct RunRow {
+    pub id: String,
+    pub case_id: String,
+    pub flow_id: String,
+    pub entry_node_id: String,
+    pub status: String,
+    pub vars: String,
+    pub result: String,
+    pub error: String,
+    pub event_count: i64,
+}
+
+pub fn create_run(
+    conn: &Connection,
+    id: &str,
+    case_id: &str,
+    flow_id: &str,
+    entry_node_id: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO runs (id, case_id, flow_id, entry_node_id, status, vars)
+         VALUES (?1, ?2, ?3, ?4, 'running', '{}')",
+        params![id, case_id, flow_id, entry_node_id],
+    )?;
+    Ok(())
+}
+
+pub fn save_run_state(
+    conn: &Connection,
+    run_id: &str,
+    status: &str,
+    current_node: Option<&str>,
+    vars_json: &str,
+    result: &str,
+    error: &str,
+    event_count: i64,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE runs SET status = ?2, current_node = ?3, vars = ?4, result = ?5,
+                error = ?6, event_count = ?7, updated_at = datetime('now')
+         WHERE id = ?1",
+        params![run_id, status, current_node, vars_json, result, error, event_count],
+    )?;
+    Ok(())
+}
+
+pub fn get_run(conn: &Connection, run_id: &str) -> Result<Option<RunRow>> {
+    conn.query_row(
+        "SELECT id, case_id, flow_id, entry_node_id, status, vars, result, error, event_count
+         FROM runs WHERE id = ?1",
+        params![run_id],
+        |r| {
+            Ok(RunRow {
+                id: r.get(0)?,
+                case_id: r.get(1)?,
+                flow_id: r.get(2)?,
+                entry_node_id: r.get(3)?,
+                status: r.get(4)?,
+                vars: r.get(5)?,
+                result: r.get(6)?,
+                error: r.get(7)?,
+                event_count: r.get(8)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn get_run_for_case(conn: &Connection, case_id: &str) -> Result<Option<RunRow>> {
+    conn.query_row(
+        "SELECT id, case_id, flow_id, entry_node_id, status, vars, result, error, event_count
+         FROM runs WHERE case_id = ?1 ORDER BY created_at LIMIT 1",
+        params![case_id],
+        |r| {
+            Ok(RunRow {
+                id: r.get(0)?,
+                case_id: r.get(1)?,
+                flow_id: r.get(2)?,
+                entry_node_id: r.get(3)?,
+                status: r.get(4)?,
+                vars: r.get(5)?,
+                result: r.get(6)?,
+                error: r.get(7)?,
+                event_count: r.get(8)?,
+            })
+        },
+    )
+    .optional()
+}
+
+// --- run events (append-only, hash-chained) -------------------------------------
+
+pub struct EventRow {
+    pub seq: i64,
+    pub kind: String,
+    pub node_id: Option<String>,
+    pub detail: String,
+    pub hash: String,
+    pub prev_hash: String,
+    pub created_at: String,
+}
+
+pub fn append_event(
+    conn: &Connection,
+    run_id: &str,
+    seq: i64,
+    kind: &str,
+    node_id: Option<&str>,
+    detail_json: &str,
+    hash: &str,
+    prev_hash: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO run_events (run_id, seq, kind, node_id, detail, hash, prev_hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![run_id, seq, kind, node_id, detail_json, hash, prev_hash],
+    )?;
+    Ok(())
+}
+
+pub fn list_events(conn: &Connection, run_id: &str) -> Result<Vec<EventRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT seq, kind, node_id, detail, hash, prev_hash, created_at
+         FROM run_events WHERE run_id = ?1 ORDER BY seq",
+    )?;
+    let rows = stmt.query_map(params![run_id], |r| {
+        Ok(EventRow {
+            seq: r.get(0)?,
+            kind: r.get(1)?,
+            node_id: r.get(2)?,
+            detail: r.get(3)?,
+            hash: r.get(4)?,
+            prev_hash: r.get(5)?,
+            created_at: r.get(6)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn last_event_hash(conn: &Connection, run_id: &str) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT hash FROM run_events WHERE run_id = ?1 ORDER BY seq DESC LIMIT 1",
+        params![run_id],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+// --- human tasks -----------------------------------------------------------------
+
+pub struct TaskRow {
+    pub id: String,
+    pub run_id: String,
+    pub case_id: String,
+    pub node_id: String,
+    pub label: String,
+    pub prompt: String,
+    pub status: String,
+    pub assignee: Option<String>,
+    pub decision: Option<String>,
+    pub created_at: String,
+}
+
+fn task_from_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
+    Ok(TaskRow {
+        id: r.get(0)?,
+        run_id: r.get(1)?,
+        case_id: r.get(2)?,
+        node_id: r.get(3)?,
+        label: r.get(4)?,
+        prompt: r.get(5)?,
+        status: r.get(6)?,
+        assignee: r.get(7)?,
+        decision: r.get(8)?,
+        created_at: r.get(9)?,
+    })
+}
+
+const TASK_COLS: &str =
+    "id, run_id, case_id, node_id, label, prompt, status, assignee, decision, created_at";
+
+pub fn create_task(
+    conn: &Connection,
+    id: &str,
+    run_id: &str,
+    case_id: &str,
+    node_id: &str,
+    label: &str,
+    prompt: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO human_tasks (id, run_id, case_id, node_id, label, prompt, status)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open')",
+        params![id, run_id, case_id, node_id, label, prompt],
+    )?;
+    Ok(())
+}
+
+pub fn get_task(conn: &Connection, id: &str) -> Result<Option<TaskRow>> {
+    conn.query_row(
+        &format!("SELECT {TASK_COLS} FROM human_tasks WHERE id = ?1"),
+        params![id],
+        task_from_row,
+    )
+    .optional()
+}
+
+pub fn list_tasks(conn: &Connection, status: &str) -> Result<Vec<TaskRow>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {TASK_COLS} FROM human_tasks WHERE status = ?1 ORDER BY created_at"
+    ))?;
+    let rows = stmt.query_map(params![status], task_from_row)?;
+    rows.collect()
+}
+
+pub fn open_task_for_case(conn: &Connection, case_id: &str) -> Result<Option<TaskRow>> {
+    conn.query_row(
+        &format!(
+            "SELECT {TASK_COLS} FROM human_tasks
+             WHERE case_id = ?1 AND status IN ('open', 'claimed')
+             ORDER BY created_at LIMIT 1"
+        ),
+        params![case_id],
+        task_from_row,
+    )
+    .optional()
+}
+
+/// Claim an open task. Returns false when it was not open (already claimed or
+/// resolved) — the caller reports the conflict.
+pub fn claim_task(conn: &Connection, id: &str, assignee: &str) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE human_tasks SET status = 'claimed', assignee = ?2
+         WHERE id = ?1 AND status = 'open'",
+        params![id, assignee],
+    )?;
+    Ok(n == 1)
+}
+
+/// Mark a task resolved. Returns false when it was already resolved — the
+/// resolve is not applied twice.
+pub fn resolve_task(
+    conn: &Connection,
+    id: &str,
+    decision: &str,
+    resolved_by: Option<&str>,
+) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE human_tasks SET status = 'resolved', decision = ?2, resolved_by = ?3,
+                resolved_at = datetime('now')
+         WHERE id = ?1 AND status IN ('open', 'claimed')",
+        params![id, decision, resolved_by],
+    )?;
+    Ok(n == 1)
+}
