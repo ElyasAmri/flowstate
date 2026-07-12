@@ -61,6 +61,7 @@ const dict = {
   caseTrail: { ar: "سجل الحالة", en: "Case trail" },
   agentExchange: { ar: "سؤال وجواب النموذج", en: "Model prompt & reply" },
   submittedPayload: { ar: "بيانات الطلب", en: "Submitted data" },
+  documentsTitle: { ar: "المستندات المرفقة", en: "Attached documents" },
   back: { ar: "رجوع", en: "Back" },
   decided: { ar: "تم تسجيل القرار", en: "Decision recorded" },
   claimedBy: { ar: "مستلمة من", en: "Claimed by" },

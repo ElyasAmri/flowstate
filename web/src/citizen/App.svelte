@@ -2,6 +2,7 @@
   import {
     listDoors,
     submit,
+    uploadFile,
     caseByReference,
     type Door,
     type CaseView,
@@ -13,6 +14,7 @@
   let loadError = $state("");
   let selectedIdx = $state(0);
   let values = $state<Record<string, string>>({});
+  let files = $state<Record<string, File | null>>({});
   let contact = $state("");
   let submitting = $state(false);
   let submitError = $state("");
@@ -40,6 +42,7 @@
     values = Object.fromEntries(
       (d?.fields ?? []).map((f) => [f.name, f.default ?? ""]),
     );
+    files = {};
   }
 
   function selectDoor(i: number) {
@@ -53,13 +56,34 @@
     submitting = true;
     submitError = "";
     try {
+      // Documents first: each file field uploads its file, the payload
+      // carries the filename (a readable flow variable), and the upload ids
+      // travel as attachments bound to the case.
+      const attachments: string[] = [];
       const payload: Record<string, string | number | boolean> = {};
       for (const f of door.fields) {
+        if (f.type === "file") {
+          const file = files[f.name];
+          if (file) {
+            const doc = await uploadFile(file);
+            attachments.push(doc.id);
+            payload[f.name] = file.name;
+          } else {
+            payload[f.name] = "";
+          }
+          continue;
+        }
         const raw = values[f.name] ?? "";
         payload[f.name] =
           f.type === "number" && raw !== "" ? Number(raw) : raw;
       }
-      submitted = await submit(door.flowId, door.doorId, payload, contact.trim());
+      submitted = await submit(
+        door.flowId,
+        door.doorId,
+        payload,
+        contact.trim(),
+        attachments,
+      );
     } catch (e) {
       submitError = String(e);
     } finally {
@@ -160,7 +184,14 @@
               {f.description || f.name}
               {#if f.required}<em> ({t("required")})</em>{/if}
             </span>
-            {#if f.type === "boolean"}
+            {#if f.type === "file"}
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp,application/pdf"
+                required={f.required}
+                onchange={(e) => (files[f.name] = e.currentTarget.files?.[0] ?? null)}
+              />
+            {:else if f.type === "boolean"}
               <select
                 value={values[f.name] ?? ""}
                 onchange={(e) => (values[f.name] = e.currentTarget.value)}

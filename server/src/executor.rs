@@ -32,7 +32,25 @@ pub struct Core {
     pub api_token: Option<String>,
     /// Outbound notification gateway; None records notifications as skipped.
     pub notify: Option<crate::notify::NotifyConfig>,
+    /// Where uploaded citizen documents are stored.
+    pub uploads_dir: std::path::PathBuf,
 }
+
+/// Document metadata exposed to the inbox.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentView {
+    pub id: String,
+    pub filename: String,
+    pub mime: String,
+    pub size: i64,
+    pub created_at: String,
+}
+
+/// Types a citizen may upload: scans and photos of paper, nothing executable.
+pub const UPLOAD_MIMES: [&str; 4] =
+    ["image/jpeg", "image/png", "image/webp", "application/pdf"];
+pub const UPLOAD_MAX_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum CoreError {
@@ -252,7 +270,58 @@ impl Core {
             backends,
             api_token,
             notify: None,
+            uploads_dir: std::path::PathBuf::from("uploads"),
         })
+    }
+
+    // --- citizen documents ---------------------------------------------------------
+
+    /// Store an uploaded document (bytes to disk, metadata to the database).
+    /// Unattached until a submission claims it via `attachments`.
+    pub fn save_upload(&self, filename: &str, mime: &str, bytes: &[u8]) -> CoreResult<DocumentView> {
+        if !UPLOAD_MIMES.contains(&mime) {
+            return Err(CoreError::BadRequest(format!(
+                "unsupported document type {mime:?} (allowed: {})",
+                UPLOAD_MIMES.join(", ")
+            )));
+        }
+        if bytes.is_empty() || bytes.len() > UPLOAD_MAX_BYTES {
+            return Err(CoreError::BadRequest(format!(
+                "document must be 1 byte to {UPLOAD_MAX_BYTES} bytes"
+            )));
+        }
+        let id = Uuid::new_v4().to_string();
+        std::fs::create_dir_all(&self.uploads_dir)
+            .map_err(|e| CoreError::Internal(format!("uploads dir: {e}")))?;
+        std::fs::write(self.uploads_dir.join(&id), bytes)
+            .map_err(|e| CoreError::Internal(format!("writing upload: {e}")))?;
+        // The stored name is display metadata only; the file on disk is the
+        // opaque id, so a hostile filename never touches a path.
+        let filename = filename.trim();
+        let filename = if filename.is_empty() { "document" } else { filename };
+        store::create_document(&self.lock(), &id, filename, mime, bytes.len() as i64)?;
+        let doc = store::get_document(&self.lock(), &id)?
+            .ok_or_else(|| CoreError::Internal("upload row vanished".into()))?;
+        Ok(document_view(doc))
+    }
+
+    /// The documents attached to a case, for the inbox.
+    pub fn case_documents(&self, reference: &str) -> CoreResult<Vec<DocumentView>> {
+        let guard = self.lock();
+        let case = store::get_case_by_reference(&guard, reference)?
+            .ok_or_else(|| CoreError::NotFound(format!("case {reference:?} not found")))?;
+        Ok(store::documents_for_case(&guard, &case.id)?
+            .into_iter()
+            .map(document_view)
+            .collect())
+    }
+
+    /// A document's metadata and file path, for serving its bytes.
+    pub fn document(&self, id: &str) -> CoreResult<(DocumentView, std::path::PathBuf)> {
+        let doc = store::get_document(&self.lock(), id)?
+            .ok_or_else(|| CoreError::NotFound(format!("document {id:?} not found")))?;
+        let path = self.uploads_dir.join(&doc.id);
+        Ok((document_view(doc), path))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -587,6 +656,7 @@ impl Core {
         door_id: &str,
         payload: BTreeMap<String, Value>,
         contact: Option<&str>,
+        attachments: &[String],
     ) -> CoreResult<CaseView> {
         // Read phase (short lock): the latest PUBLISHED definition — drafts
         // are never run on a citizen's behalf.
@@ -625,6 +695,7 @@ impl Core {
                 "running",
             )?;
             store::create_run(&tx, &run_id, &case_id, flow_id, flow_version, door_id)?;
+            store::associate_documents(&tx, &case_id, attachments)?;
             let mut writer = EventWriter {
                 run_id: run_id.clone(),
                 seq: 0,
@@ -1164,6 +1235,16 @@ impl Core {
 fn new_reference() -> String {
     let id = Uuid::new_v4().simple().to_string().to_uppercase();
     format!("FS-{}", &id[..8])
+}
+
+fn document_view(d: store::DocumentRow) -> DocumentView {
+    DocumentView {
+        id: d.id,
+        filename: d.filename,
+        mime: d.mime,
+        size: d.size,
+        created_at: d.created_at,
+    }
 }
 
 fn task_view(conn: &Connection, t: store::TaskRow) -> CoreResult<TaskView> {

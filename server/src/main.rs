@@ -35,6 +35,9 @@ async fn main() {
 
     let mut core = Core::open(&db, backends, api_token)
         .unwrap_or_else(|e| panic!("opening store {db}: {e:?}"));
+    if let Ok(dir) = std::env::var("FLOWSTATE_UPLOADS") {
+        core.uploads_dir = dir.into();
+    }
     if let Ok(url) = std::env::var("FLOWSTATE_NOTIFY_WEBHOOK") {
         core.notify = Some(flowstate_server::notify::NotifyConfig {
             webhook_url: url.clone(),

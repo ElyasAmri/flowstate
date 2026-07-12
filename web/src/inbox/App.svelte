@@ -5,6 +5,8 @@
     resolveTask,
     runAudit,
     caseByReference,
+    caseDocuments,
+    documentUrl,
     login as apiLogin,
     logout as apiLogout,
     me as apiMe,
@@ -12,6 +14,7 @@
     type TaskView,
     type AuditView,
     type CaseView,
+    type DocumentView,
     type UserView,
   } from "../lib/api";
   import { t, lang, setLang } from "../lib/i18n.svelte";
@@ -100,6 +103,8 @@
     return () => clearInterval(id);
   });
 
+  let documents = $state<DocumentView[]>([]);
+
   async function open(task: TaskView) {
     selected = task;
     decidedCase = null;
@@ -107,10 +112,12 @@
     decideError = "";
     audit = null;
     caseView = null;
+    documents = [];
     try {
-      [audit, caseView] = await Promise.all([
+      [audit, caseView, documents] = await Promise.all([
         runAudit(task.runId, token),
         caseByReference(task.caseReference),
+        caseDocuments(task.caseReference, token),
       ]);
     } catch (err) {
       decideError = String(err);
@@ -257,6 +264,28 @@
           <div><strong>{k}</strong>: {String(v)}</div>
         {/each}
       </div>
+
+      {#if documents.length}
+        <h3>{t("documentsTitle")}</h3>
+        <div class="row" data-testid="case-documents">
+          {#each documents as doc (doc.id)}
+            {#if doc.mime.startsWith("image/")}
+              <a href={documentUrl(doc.id, token)} target="_blank" rel="noreferrer">
+                <img
+                  src={documentUrl(doc.id, token)}
+                  alt={doc.filename}
+                  style="max-width: 220px; max-height: 160px; border-radius: 0.5rem; border: 1px solid var(--line);"
+                />
+                <div class="muted" dir="auto">{doc.filename}</div>
+              </a>
+            {:else}
+              <a href={documentUrl(doc.id, token)} target="_blank" rel="noreferrer">
+                📄 {doc.filename} <span class="muted">({Math.round(doc.size / 1024)} KB)</span>
+              </a>
+            {/if}
+          {/each}
+        </div>
+      {/if}
 
       <h3>{t("caseTrail")}</h3>
       <div class="trace">

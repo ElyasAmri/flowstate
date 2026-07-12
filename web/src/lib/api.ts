@@ -87,15 +87,38 @@ async function request<T>(
 
 export const listDoors = () => request<Door[]>("/api/doors");
 
+export interface DocumentView {
+  id: string;
+  filename: string;
+  mime: string;
+  size: number;
+  createdAt: string;
+}
+
+/** Upload a citizen document; returns its id for the submit attachments. */
+export async function uploadFile(file: File): Promise<DocumentView> {
+  const resp = await fetch(
+    `/api/uploads?filename=${encodeURIComponent(file.name)}`,
+    { method: "POST", headers: { "content-type": file.type }, body: file },
+  );
+  const body = await resp.json();
+  if (!resp.ok) throw new ApiError(resp.status, body?.error ?? `HTTP ${resp.status}`);
+  return body as DocumentView;
+}
+
 export const submit = (
   flowId: string,
   doorId: string,
   payload: Record<string, string | number | boolean>,
   contact?: string,
+  attachments: string[] = [],
 ) =>
   request<CaseView>(
     `/api/flows/${encodeURIComponent(flowId)}/doors/${encodeURIComponent(doorId)}/submit`,
-    { method: "POST", body: JSON.stringify({ payload, contact: contact || null }) },
+    {
+      method: "POST",
+      body: JSON.stringify({ payload, contact: contact || null, attachments }),
+    },
   );
 
 export const caseByReference = (reference: string) =>
@@ -154,3 +177,15 @@ export const resolveTask = (
 
 export const runAudit = (runId: string, token: string) =>
   request<AuditView>(`/api/runs/${encodeURIComponent(runId)}/audit`, {}, token);
+
+export const caseDocuments = (reference: string, token: string) =>
+  request<DocumentView[]>(
+    `/api/cases/${encodeURIComponent(reference)}/documents`,
+    {},
+    token,
+  );
+
+/** URL serving a document's bytes; the token rides as a query parameter
+ *  because <img>/<a> cannot send headers. */
+export const documentUrl = (id: string, token: string) =>
+  `/api/documents/${encodeURIComponent(id)}?access_token=${encodeURIComponent(token)}`;

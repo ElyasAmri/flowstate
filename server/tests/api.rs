@@ -985,3 +985,99 @@ async fn notification_failures_back_off_and_unconfigured_gateways_skip() {
     assert_eq!(notification_rows(&db2)[0].0, "skipped");
     cleanup(&db2);
 }
+
+#[tokio::test]
+async fn documents_upload_attach_and_serve() {
+    let db = temp_db();
+    let uploads_dir = std::env::temp_dir().join(format!("fs-uploads-{}", uuid::Uuid::new_v4()));
+    let mut core = Core::open(&db, registry(), Some("machinetok".to_string())).unwrap();
+    core.uploads_dir = uploads_dir.clone();
+    let core = Arc::new(core);
+    let api = app(core);
+    let tok = "machinetok";
+
+    let r = api.clone().oneshot(with_token("PUT", "/api/channels/ch-app", tok,
+        Some(ui_channel("ch-app", "App")))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = api.clone().oneshot(with_token("PUT", "/api/channels/ch-desk", tok,
+        Some(ui_channel("ch-desk", "Desk")))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = api.clone().oneshot(with_token("PUT", "/api/flows/gate", tok,
+        Some(gate_flow()))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = api.clone().oneshot(with_token("POST", "/api/flows/gate/publish", tok,
+        Some(json!({})))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // Upload is public (citizens have no accounts); a fake tiny PNG.
+    let png: &[u8] = b"\x89PNG\r\n\x1a\nfakebytesforthetest";
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/uploads?filename=lease-scan.png")
+        .header("content-type", "image/png")
+        .body(Body::from(png.to_vec()))
+        .unwrap();
+    let r = api.clone().oneshot(req).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let doc = json_of(r).await;
+    let doc_id = doc["id"].as_str().unwrap().to_string();
+    assert_eq!(doc["filename"], "lease-scan.png");
+    assert_eq!(doc["mime"], "image/png");
+
+    // Executables are refused.
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/uploads?filename=evil.sh")
+        .header("content-type", "application/x-sh")
+        .body(Body::from("echo pwned"))
+        .unwrap();
+    let r = api.clone().oneshot(req).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+    // Submit with the attachment; it binds to the case.
+    let (s, case) = call(&api, "POST", "/api/flows/gate/doors/n-door/submit",
+        Some(json!({ "payload": { "applicant": "Ahmad", "proof": "lease-scan.png" },
+                     "attachments": [doc_id] }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let reference = case["referenceNo"].as_str().unwrap().to_string();
+
+    // Staff list the case documents; anonymous callers cannot.
+    let (s, _) = call(&api, "GET", &format!("/api/cases/{reference}/documents"), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let r = api.clone().oneshot(with_token("GET",
+        &format!("/api/cases/{reference}/documents"), tok, None)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let docs = json_of(r).await;
+    assert_eq!(docs.as_array().unwrap().len(), 1);
+    assert_eq!(docs[0]["filename"], "lease-scan.png");
+
+    // A second submission cannot steal an already-attached document.
+    let (_, case2) = call(&api, "POST", "/api/flows/gate/doors/n-door/submit",
+        Some(json!({ "payload": { "applicant": "X", "proof": "y" },
+                     "attachments": [docs[0]["id"]] }))).await;
+    let ref2 = case2["referenceNo"].as_str().unwrap();
+    let r = api.clone().oneshot(with_token("GET",
+        &format!("/api/cases/{ref2}/documents"), tok, None)).await.unwrap();
+    assert_eq!(json_of(r).await.as_array().unwrap().len(), 0);
+
+    // Serving: bearer header works, ?access_token= works (for <img>), and
+    // anonymous is refused.
+    let doc_id = docs[0]["id"].as_str().unwrap();
+    let r = api.clone().oneshot(with_token("GET",
+        &format!("/api/documents/{doc_id}"), tok, None)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["content-type"], "image/png");
+    let bytes = r.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&bytes[..], png);
+    let r = api.clone().oneshot(Request::builder().method("GET")
+        .uri(format!("/api/documents/{doc_id}?access_token={tok}"))
+        .body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = api.clone().oneshot(Request::builder().method("GET")
+        .uri(format!("/api/documents/{doc_id}"))
+        .body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    let _ = std::fs::remove_dir_all(&uploads_dir);
+    cleanup(&db);
+}

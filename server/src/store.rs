@@ -118,6 +118,15 @@ CREATE TABLE IF NOT EXISTS notifications (
   sent_at          TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_notifications_due ON notifications(status, next_attempt_at);
+CREATE TABLE IF NOT EXISTS documents (
+  id          TEXT PRIMARY KEY,
+  case_id     TEXT REFERENCES cases(id),
+  filename    TEXT NOT NULL,
+  mime        TEXT NOT NULL,
+  size        INTEGER NOT NULL,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_documents_case ON documents(case_id);
 ";
 
 pub fn open(path: &str) -> Result<Connection> {
@@ -631,6 +640,75 @@ pub fn session_user(conn: &Connection, token_hash: &str) -> Result<Option<UserRo
 pub fn delete_session(conn: &Connection, token_hash: &str) -> Result<()> {
     conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![token_hash])?;
     Ok(())
+}
+
+// --- documents -------------------------------------------------------------------------
+
+pub struct DocumentRow {
+    pub id: String,
+    pub case_id: Option<String>,
+    pub filename: String,
+    pub mime: String,
+    pub size: i64,
+    pub created_at: String,
+}
+
+const DOC_COLS: &str = "id, case_id, filename, mime, size, created_at";
+
+fn doc_from_row(r: &rusqlite::Row) -> rusqlite::Result<DocumentRow> {
+    Ok(DocumentRow {
+        id: r.get(0)?,
+        case_id: r.get(1)?,
+        filename: r.get(2)?,
+        mime: r.get(3)?,
+        size: r.get(4)?,
+        created_at: r.get(5)?,
+    })
+}
+
+pub fn create_document(
+    conn: &Connection,
+    id: &str,
+    filename: &str,
+    mime: &str,
+    size: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO documents (id, filename, mime, size) VALUES (?1, ?2, ?3, ?4)",
+        params![id, filename, mime, size],
+    )?;
+    Ok(())
+}
+
+/// Attach uploaded documents to the case they were submitted with. Only
+/// unattached uploads can be claimed — an id already bound to another case
+/// is ignored rather than stolen.
+pub fn associate_documents(conn: &Connection, case_id: &str, ids: &[String]) -> Result<usize> {
+    let mut attached = 0;
+    for id in ids {
+        attached += conn.execute(
+            "UPDATE documents SET case_id = ?1 WHERE id = ?2 AND case_id IS NULL",
+            params![case_id, id],
+        )?;
+    }
+    Ok(attached)
+}
+
+pub fn get_document(conn: &Connection, id: &str) -> Result<Option<DocumentRow>> {
+    conn.query_row(
+        &format!("SELECT {DOC_COLS} FROM documents WHERE id = ?1"),
+        params![id],
+        doc_from_row,
+    )
+    .optional()
+}
+
+pub fn documents_for_case(conn: &Connection, case_id: &str) -> Result<Vec<DocumentRow>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {DOC_COLS} FROM documents WHERE case_id = ?1 ORDER BY created_at"
+    ))?;
+    let rows = stmt.query_map(params![case_id], doc_from_row)?;
+    rows.collect()
 }
 
 // --- notifications -------------------------------------------------------------------

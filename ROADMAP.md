@@ -153,7 +153,9 @@ and the two web surfaces can be built in parallel.
 > The notification connector is in: an optional contact on submission,
 > durable notification rows with backoff, delivered as structured JSON to a
 > webhook gateway (the shape SMS/email providers consume). Remaining:
-> citizen OTP identity, document upload, dry-run simulation.
+> citizen OTP identity and dry-run simulation. Document upload is in:
+> file fields upload scans (image/pdf, size-capped), attach to the case, and
+> render inline in the inbox.
 
 **Exit:** the full demo scenario, for real: citizen submits with a document on
 one machine, agent classifies, bureaucrat gets notified and decides on another

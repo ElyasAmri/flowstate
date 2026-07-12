@@ -56,6 +56,15 @@ pub fn app(core: Arc<Core>) -> Router {
         .route("/api/doors", get(doors))
         .route("/api/flows/{flow_id}/doors/{door_id}/submit", post(submit))
         .route("/api/cases/{reference}", get(get_case))
+        .route(
+            "/api/uploads",
+            post(upload).layer(axum::extract::DefaultBodyLimit::max(
+                crate::executor::UPLOAD_MAX_BYTES + 4096,
+            )),
+        )
+        // Staff-only in effect, but lives here so an <img> tag can present the
+        // session via ?access_token= (headers are impossible on an img src).
+        .route("/api/documents/{id}", get(get_document))
         .route("/api/auth/login", post(login));
     let staff = Router::new()
         .route("/api/auth/logout", post(logout))
@@ -68,6 +77,7 @@ pub fn app(core: Arc<Core>) -> Router {
         .route("/api/flows/{id}/versions/{version}", get(flow_version))
         .route("/api/channels", get(list_channels))
         .route("/api/channels/{id}", put(put_channel))
+        .route("/api/cases/{reference}/documents", get(case_documents))
         .route("/api/tasks", get(list_tasks))
         .route("/api/tasks/{id}/claim", post(claim))
         .route("/api/tasks/{id}/resolve", post(resolve))
@@ -98,34 +108,30 @@ impl IntoResponse for CoreError {
     }
 }
 
-/// Resolve the caller: the machine token, a session token, or dev-open mode
-/// (no token configured AND no user accounts). Everyone else is refused.
+/// Resolve a presented token (or none) to a caller: the machine token, a
+/// session token, or dev-open mode (no token configured AND no accounts).
+async fn resolve_auth(core: Arc<Core>, presented: Option<String>) -> Result<Auth, CoreError> {
+    match presented {
+        Some(tok) if core.api_token.as_deref() == Some(tok.as_str()) => Ok(Auth::Machine),
+        Some(tok) => match blocking(move || core.auth_user(&tok)).await? {
+            Some(user) => Ok(Auth::User(user)),
+            None => Err(CoreError::Unauthorized("invalid or expired session".into())),
+        },
+        None => {
+            let open =
+                blocking(move || Ok(core.api_token.is_none() && !core.has_users()?)).await?;
+            if open {
+                Ok(Auth::Machine)
+            } else {
+                Err(CoreError::Unauthorized("authentication required".into()))
+            }
+        }
+    }
+}
+
 async fn auth(State(core): State<Arc<Core>>, mut req: Request, next: Next) -> Response {
     let presented = bearer(req.headers());
-    let resolved: Result<Auth, CoreError> = match presented {
-        Some(tok) if core.api_token.as_deref() == Some(tok.as_str()) => Ok(Auth::Machine),
-        Some(tok) => {
-            let core = core.clone();
-            match blocking(move || core.auth_user(&tok)).await {
-                Ok(Some(user)) => Ok(Auth::User(user)),
-                Ok(None) => Err(CoreError::Unauthorized("invalid or expired session".into())),
-                Err(e) => Err(e),
-            }
-        }
-        None => {
-            let core = core.clone();
-            match blocking(move || {
-                Ok(core.api_token.is_none() && !core.has_users()?)
-            })
-            .await
-            {
-                Ok(true) => Ok(Auth::Machine),
-                Ok(false) => Err(CoreError::Unauthorized("authentication required".into())),
-                Err(e) => Err(e),
-            }
-        }
-    };
-    match resolved {
+    match resolve_auth(core, presented).await {
         Ok(auth) => {
             req.extensions_mut().insert(auth);
             next.run(req).await
@@ -301,6 +307,9 @@ struct SubmitBody {
     /// Optional contact (email/phone) notified when the case resolves.
     #[serde(default)]
     contact: Option<String>,
+    /// Upload ids (from POST /api/uploads) to attach to the case.
+    #[serde(default)]
+    attachments: Vec<String>,
 }
 
 async fn submit(
@@ -314,9 +323,92 @@ async fn submit(
         .map(str::trim)
         .filter(|c| !c.is_empty())
         .map(str::to_string);
-    blocking(move || core.submit(&flow_id, &door_id, body.payload, contact.as_deref()))
+    blocking(move || {
+        core.submit(
+            &flow_id,
+            &door_id,
+            body.payload,
+            contact.as_deref(),
+            &body.attachments,
+        )
+    })
+    .await
+    .map(Json)
+}
+
+// --- citizen documents ----------------------------------------------------------
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    filename: Option<String>,
+}
+
+async fn upload(
+    State(core): State<Arc<Core>>,
+    Query(q): Query<UploadQuery>,
+    headers: HeaderMap,
+    bytes: axum::body::Bytes,
+) -> Result<Json<crate::executor::DocumentView>, CoreError> {
+    let mime = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let filename = q.filename.unwrap_or_default();
+    blocking(move || core.save_upload(&filename, &mime, &bytes))
         .await
         .map(Json)
+}
+
+async fn case_documents(
+    State(core): State<Arc<Core>>,
+    Path(reference): Path<String>,
+) -> Result<Json<Vec<crate::executor::DocumentView>>, CoreError> {
+    blocking(move || core.case_documents(&reference))
+        .await
+        .map(Json)
+}
+
+#[derive(Deserialize)]
+struct DocumentQuery {
+    /// Session/machine token, for contexts that cannot set headers (<img>).
+    access_token: Option<String>,
+}
+
+async fn get_document(
+    State(core): State<Arc<Core>>,
+    Path(id): Path<String>,
+    Query(q): Query<DocumentQuery>,
+    headers: HeaderMap,
+) -> Result<Response, CoreError> {
+    // Staff-gated by hand: accept the bearer header or ?access_token=.
+    let presented = bearer(&headers).or(q.access_token);
+    resolve_auth(core.clone(), presented).await?;
+    let (doc, path) = blocking({
+        let core = core.clone();
+        move || core.document(&id)
+    })
+    .await?;
+    let bytes = tokio::task::spawn_blocking(move || std::fs::read(&path))
+        .await
+        .map_err(|e| CoreError::Internal(format!("blocking task: {e}")))?
+        .map_err(|e| CoreError::Internal(format!("reading document: {e}")))?;
+    let safe_name = doc.filename.replace(['"', '\\', '\n', '\r'], "_");
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, doc.mime.clone()),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                format!("inline; filename=\"{safe_name}\""),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 async fn get_case(
