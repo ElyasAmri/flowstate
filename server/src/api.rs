@@ -63,6 +63,9 @@ pub fn app(core: Arc<Core>) -> Router {
         .route("/api/users", get(list_users).post(create_user))
         .route("/api/flows", get(list_flows))
         .route("/api/flows/{id}", put(put_flow).get(get_flow))
+        .route("/api/flows/{id}/publish", post(publish_flow))
+        .route("/api/flows/{id}/versions", get(flow_versions))
+        .route("/api/flows/{id}/versions/{version}", get(flow_version))
         .route("/api/channels", get(list_channels))
         .route("/api/channels/{id}", put(put_channel))
         .route("/api/tasks", get(list_tasks))
@@ -75,6 +78,9 @@ pub fn app(core: Arc<Core>) -> Router {
         .merge(public)
         .merge(staff)
         .route("/healthz", get(|| async { "ok" }))
+        // Bearer-token auth, no cookies: permissive CORS is safe and lets the
+        // studio (a Tauri webview on another origin) deploy flows.
+        .layer(tower_http::cors::CorsLayer::permissive())
         .with_state(core)
 }
 
@@ -229,8 +235,37 @@ async fn get_flow(
 
 async fn list_flows(
     State(core): State<Arc<Core>>,
-) -> Result<Json<Vec<FlowDefinition>>, CoreError> {
-    blocking(move || core.list_flows()).await.map(Json)
+) -> Result<Json<Vec<crate::executor::FlowSummary>>, CoreError> {
+    blocking(move || core.flow_summaries()).await.map(Json)
+}
+
+async fn publish_flow(
+    State(core): State<Arc<Core>>,
+    Extension(auth): Extension<Auth>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, CoreError> {
+    auth.require(&["admin", "policy_maker"])?;
+    let by = match &auth {
+        Auth::User(u) => Some(u.display_name.clone()),
+        Auth::Machine => None,
+    };
+    let (flow_id, version) =
+        blocking(move || core.publish(&id, by.as_deref())).await?;
+    Ok(Json(serde_json::json!({ "flowId": flow_id, "version": version })))
+}
+
+async fn flow_versions(
+    State(core): State<Arc<Core>>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<crate::executor::FlowVersionView>>, CoreError> {
+    blocking(move || core.flow_versions(&id)).await.map(Json)
+}
+
+async fn flow_version(
+    State(core): State<Arc<Core>>,
+    Path((id, version)): Path<(String, i64)>,
+) -> Result<Json<FlowDefinition>, CoreError> {
+    blocking(move || core.flow_version(&id, version)).await.map(Json)
 }
 
 async fn put_channel(

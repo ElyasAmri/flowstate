@@ -142,10 +142,14 @@ and the two web surfaces can be built in parallel.
 - i18n framework in all UIs (en/ar), RTL layout tested.
 
 > **Progress:** the two web surfaces (Arabic-first citizen page, bureaucrat
-> inbox) and login/RBAC with server-side identity attribution are done and
-> browser-verified. Remaining in this phase: citizen OTP identity, document
-> upload, the notification connector, studio→server persistence with
-> draft/publish versioning, and dry-run simulation.
+> inbox), login/RBAC with server-side identity attribution, and flow
+> versioning are done and verified. Published versions are immutable; running
+> cases stay pinned to the version they started on; citizens only ever see
+> published flows; the studio deploys (push + publish) to a server from a
+> Deploy panel. Remaining in this phase: citizen OTP identity, document
+> upload, the notification connector, and dry-run simulation. (Full
+> studio-editing-over-server-API was replaced by the deploy model: author
+> locally, deploy explicitly — revisit if multi-author editing is needed.)
 
 **Exit:** the full demo scenario, for real: citizen submits with a document on
 one machine, agent classifies, bureaucrat gets notified and decides on another

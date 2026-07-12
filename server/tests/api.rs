@@ -99,6 +99,12 @@ fn cleanup(db: &str) {
     }
 }
 
+/// Publish the draft so citizens can submit against it (versioned lifecycle).
+async fn publish(app: &Router, id: &str) {
+    let (s, body) = call(app, "POST", &format!("/api/flows/{id}/publish"), Some(json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "publish {id}: {body}");
+}
+
 #[tokio::test]
 async fn gate_survives_restart_and_resolves() {
     let db = temp_db();
@@ -112,7 +118,9 @@ async fn gate_survives_restart_and_resolves() {
     let (s, _) = call(&api, "PUT", "/api/channels/ch-desk", Some(ui_channel("ch-desk", "Desk"))).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     let (s, _) = call(&api, "PUT", "/api/flows/gate", Some(gate_flow())).await;
+    publish(&api, "gate").await;
     assert_eq!(s, StatusCode::NO_CONTENT);
+    publish(&api, "gate").await;
 
     let (s, case) = call(
         &api,
@@ -255,6 +263,7 @@ async fn a_clean_case_runs_straight_through() {
     call(&api, "PUT", "/api/channels/ch-app", Some(ui_channel("ch-app", "App"))).await;
     call(&api, "PUT", "/api/channels/ch-desk", Some(ui_channel("ch-desk", "Desk"))).await;
     call(&api, "PUT", "/api/flows/gate", Some(gate_flow())).await;
+    publish(&api, "gate").await;
 
     // The gate's approve guard reads outcome.verdict — on a straight-through
     // pass the gate still suspends (it has a guarded split); this asserts the
@@ -299,6 +308,7 @@ async fn timer_parks_the_run_and_fires_after_a_restart() {
     call(&api, "PUT", "/api/channels/ch-app", Some(ui_channel("ch-app", "App"))).await;
     let (s, _) = call(&api, "PUT", "/api/flows/timed", Some(timer_flow())).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
+    publish(&api, "timed").await;
     let (s, case) = call(
         &api,
         "POST",
@@ -352,6 +362,7 @@ async fn an_interrupted_resolution_is_recovered_at_startup() {
     call(&api, "PUT", "/api/channels/ch-app", Some(ui_channel("ch-app", "App"))).await;
     call(&api, "PUT", "/api/channels/ch-desk", Some(ui_channel("ch-desk", "Desk"))).await;
     call(&api, "PUT", "/api/flows/gate", Some(gate_flow())).await;
+    publish(&api, "gate").await;
     let (_, case) = call(
         &api,
         "POST",
@@ -407,6 +418,7 @@ async fn concurrent_submits_all_land() {
     call(&api, "PUT", "/api/channels/ch-app", Some(ui_channel("ch-app", "App"))).await;
     call(&api, "PUT", "/api/channels/ch-desk", Some(ui_channel("ch-desk", "Desk"))).await;
     call(&api, "PUT", "/api/flows/gate", Some(gate_flow())).await;
+    publish(&api, "gate").await;
 
     let handles: Vec<_> = (0..8)
         .map(|i| {
@@ -446,6 +458,7 @@ async fn replay_reproduces_a_run_and_catches_tampering() {
     call(&api, "PUT", "/api/channels/ch-app", Some(ui_channel("ch-app", "App"))).await;
     call(&api, "PUT", "/api/channels/ch-desk", Some(ui_channel("ch-desk", "Desk"))).await;
     call(&api, "PUT", "/api/flows/gate", Some(gate_flow())).await;
+    publish(&api, "gate").await;
 
     // A full lifecycle: submit, approve at the gate.
     let (_, case) = call(
@@ -479,6 +492,7 @@ async fn replay_reproduces_a_run_and_catches_tampering() {
     edited["edges"][2]["guard"] = json!("outcome.verdict == \"reject\"");
     let (s, _) = call(&api, "PUT", "/api/flows/gate", Some(edited)).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
+    publish(&api, "gate").await; // v2 goes live; the recorded run stays v1
     let (_, replay) = call(&api, "GET", &format!("/api/runs/{run_id}/replay"), None).await;
     assert_eq!(replay["matches"], true, "replay must use the pinned flow");
 
@@ -551,6 +565,8 @@ async fn citizen_routes_are_public_and_doors_expose_field_schemas() {
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
     let r = api.clone().oneshot(auth_hdr("PUT", "/api/flows/gate", Some(gate_flow()))).await.unwrap();
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = api.clone().oneshot(auth_hdr("POST", "/api/flows/gate/publish", Some(json!({})))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
 
     // Staff routes refuse anonymous callers…
     let (s, _) = call(&api, "GET", "/api/tasks", None).await;
@@ -683,6 +699,12 @@ async fn rbac_roles_gate_actions_and_identity_is_attributed() {
     let r = api.clone().oneshot(with_token("PUT", "/api/flows/gate", &clerk_token,
         Some(gate_flow()))).await.unwrap();
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = api.clone().oneshot(with_token("POST", "/api/flows/gate/publish", &clerk_token,
+        Some(json!({})))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = api.clone().oneshot(with_token("POST", "/api/flows/gate/publish", &pm_token,
+        Some(json!({})))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
 
     // User management is admin-only.
     let r = api.clone().oneshot(with_token("GET", "/api/users", &pm_token, None)).await.unwrap();
@@ -744,5 +766,67 @@ async fn first_boot_creates_admin_with_a_generated_password() {
     // machine token.
     let (s, _) = call(&api, "GET", "/api/tasks", None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+    cleanup(&db);
+}
+
+#[tokio::test]
+async fn running_cases_stay_pinned_to_their_published_version() {
+    let db = temp_db();
+    let core = Arc::new(Core::open(&db, registry(), None).unwrap());
+    let api = app(core);
+    call(&api, "PUT", "/api/channels/ch-app", Some(ui_channel("ch-app", "App"))).await;
+    call(&api, "PUT", "/api/channels/ch-desk", Some(ui_channel("ch-desk", "Desk"))).await;
+
+    // Before any publish: no doors, and submission is refused.
+    let (s, _) = call(&api, "PUT", "/api/flows/gate", Some(gate_flow())).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, doors) = call(&api, "GET", "/api/doors", None).await;
+    assert_eq!(doors.as_array().unwrap().len(), 0, "drafts expose no doors");
+    let (s, _) = call(&api, "POST", "/api/flows/gate/doors/n-door/submit",
+        Some(json!({ "payload": {} }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "unpublished flows cannot be run");
+
+    // v1 goes live; case A starts on it and suspends at the gate.
+    publish(&api, "gate").await;
+    let (_, doors) = call(&api, "GET", "/api/doors", None).await;
+    assert_eq!(doors.as_array().unwrap().len(), 1);
+    let (_, case_a) = call(&api, "POST", "/api/flows/gate/doors/n-door/submit",
+        Some(json!({ "payload": { "applicant": "A", "proof": "lease" } }))).await;
+    let task_a = case_a["pendingTask"]["id"].as_str().unwrap().to_string();
+    let ref_a = case_a["referenceNo"].as_str().unwrap().to_string();
+
+    // The draft changes meaning: v2 swaps the approve branch's outcome.
+    let mut v2 = gate_flow();
+    v2["edges"][2]["set"] = json!([ { "var": "outcome", "expr": "'issued-v2'" } ]);
+    call(&api, "PUT", "/api/flows/gate", Some(v2)).await;
+    publish(&api, "gate").await;
+
+    // Case B starts after v2 and follows the new semantics.
+    let (_, case_b) = call(&api, "POST", "/api/flows/gate/doors/n-door/submit",
+        Some(json!({ "payload": { "applicant": "B", "proof": "lease" } }))).await;
+    let task_b = case_b["pendingTask"]["id"].as_str().unwrap().to_string();
+    let (_, resolved_b) = call(&api, "POST", &format!("/api/tasks/{task_b}/resolve"),
+        Some(json!({ "decision": "approve" }))).await;
+    assert_eq!(resolved_b["outcome"], "issued-v2");
+
+    // Case A, resolved AFTER v2 went live, still completes under v1.
+    let (_, resolved_a) = call(&api, "POST", &format!("/api/tasks/{task_a}/resolve"),
+        Some(json!({ "decision": "approve" }))).await;
+    assert_eq!(resolved_a["outcome"], "issued", "case A must stay pinned to v1");
+    let (_, tracked_a) = call(&api, "GET", &format!("/api/cases/{ref_a}"), None).await;
+    assert_eq!(tracked_a["status"], "done");
+
+    // The version history records both publishes.
+    let (_, versions) = call(&api, "GET", "/api/flows/gate/versions", None).await;
+    let versions = versions.as_array().unwrap();
+    assert_eq!(versions.len(), 2);
+    assert_eq!(versions[0]["version"], 2);
+
+    // Flow summaries expose publish state for the studio.
+    let (_, flows) = call(&api, "GET", "/api/flows", None).await;
+    let flows = flows.as_array().unwrap();
+    assert_eq!(flows[0]["latestVersion"], 2);
+    assert_eq!(flows[0]["draftDirty"], false);
+
     cleanup(&db);
 }

@@ -14,6 +14,14 @@ CREATE TABLE IF NOT EXISTS flows (
   definition  TEXT NOT NULL,
   updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS flow_versions (
+  flow_id       TEXT NOT NULL,
+  version       INTEGER NOT NULL,
+  definition    TEXT NOT NULL,
+  published_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  published_by  TEXT,
+  PRIMARY KEY (flow_id, version)
+);
 CREATE TABLE IF NOT EXISTS channels (
   id          TEXT PRIMARY KEY,
   definition  TEXT NOT NULL,
@@ -23,6 +31,7 @@ CREATE TABLE IF NOT EXISTS cases (
   id            TEXT PRIMARY KEY,
   reference_no  TEXT NOT NULL UNIQUE,
   flow_id       TEXT NOT NULL,
+  flow_version  INTEGER,
   payload       TEXT NOT NULL,
   status        TEXT NOT NULL,
   created_at    TEXT NOT NULL DEFAULT (datetime('now')),
@@ -32,6 +41,7 @@ CREATE TABLE IF NOT EXISTS runs (
   id             TEXT PRIMARY KEY,
   case_id        TEXT NOT NULL REFERENCES cases(id),
   flow_id        TEXT NOT NULL,
+  flow_version   INTEGER,
   entry_node_id  TEXT NOT NULL,
   status         TEXT NOT NULL,
   current_node   TEXT,
@@ -101,6 +111,14 @@ pub fn open(path: &str) -> Result<Connection> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.execute_batch(SCHEMA)?;
+    // Additive column migrations for databases created before the column
+    // existed ("duplicate column" failures are the already-migrated case).
+    for ddl in [
+        "ALTER TABLE cases ADD COLUMN flow_version INTEGER",
+        "ALTER TABLE runs ADD COLUMN flow_version INTEGER",
+    ] {
+        let _ = conn.execute(ddl, []);
+    }
     Ok(conn)
 }
 
@@ -124,6 +142,78 @@ pub fn get_flow(conn: &Connection, id: &str) -> Result<Option<String>> {
 
 pub fn list_flows(conn: &Connection) -> Result<Vec<String>> {
     let mut stmt = conn.prepare("SELECT definition FROM flows ORDER BY id")?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    rows.collect()
+}
+
+/// Snapshot the draft as the next immutable version; returns the version.
+pub fn publish_flow_version(
+    conn: &Connection,
+    flow_id: &str,
+    definition: &str,
+    published_by: Option<&str>,
+) -> Result<i64> {
+    let next: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) + 1 FROM flow_versions WHERE flow_id = ?1",
+        params![flow_id],
+        |r| r.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO flow_versions (flow_id, version, definition, published_by)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![flow_id, next, definition, published_by],
+    )?;
+    Ok(next)
+}
+
+pub fn latest_published(conn: &Connection, flow_id: &str) -> Result<Option<(i64, String)>> {
+    conn.query_row(
+        "SELECT version, definition FROM flow_versions
+         WHERE flow_id = ?1 ORDER BY version DESC LIMIT 1",
+        params![flow_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+pub fn flow_version(conn: &Connection, flow_id: &str, version: i64) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT definition FROM flow_versions WHERE flow_id = ?1 AND version = ?2",
+        params![flow_id, version],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+pub struct VersionRow {
+    pub version: i64,
+    pub published_at: String,
+    pub published_by: Option<String>,
+}
+
+pub fn list_flow_versions(conn: &Connection, flow_id: &str) -> Result<Vec<VersionRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT version, published_at, published_by FROM flow_versions
+         WHERE flow_id = ?1 ORDER BY version DESC",
+    )?;
+    let rows = stmt.query_map(params![flow_id], |r| {
+        Ok(VersionRow {
+            version: r.get(0)?,
+            published_at: r.get(1)?,
+            published_by: r.get(2)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// The latest published definition of every flow (what citizens can reach).
+pub fn latest_published_all(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT fv.definition FROM flow_versions fv
+         JOIN (SELECT flow_id, MAX(version) AS v FROM flow_versions GROUP BY flow_id) m
+           ON m.flow_id = fv.flow_id AND m.v = fv.version
+         ORDER BY fv.flow_id",
+    )?;
     let rows = stmt.query_map([], |r| r.get(0))?;
     rows.collect()
 }
@@ -157,12 +247,14 @@ pub fn create_case(
     id: &str,
     reference_no: &str,
     flow_id: &str,
+    flow_version: i64,
     payload_json: &str,
     status: &str,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO cases (id, reference_no, flow_id, payload, status) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![id, reference_no, flow_id, payload_json, status],
+        "INSERT INTO cases (id, reference_no, flow_id, flow_version, payload, status)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, reference_no, flow_id, flow_version, payload_json, status],
     )?;
     Ok(())
 }
@@ -204,6 +296,8 @@ pub struct RunRow {
     pub id: String,
     pub case_id: String,
     pub flow_id: String,
+    /// NULL only for runs created before versioning (they follow the draft).
+    pub flow_version: Option<i64>,
     pub entry_node_id: String,
     pub status: String,
     pub vars: String,
@@ -217,12 +311,13 @@ pub fn create_run(
     id: &str,
     case_id: &str,
     flow_id: &str,
+    flow_version: i64,
     entry_node_id: &str,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO runs (id, case_id, flow_id, entry_node_id, status, vars)
-         VALUES (?1, ?2, ?3, ?4, 'running', '{}')",
-        params![id, case_id, flow_id, entry_node_id],
+        "INSERT INTO runs (id, case_id, flow_id, flow_version, entry_node_id, status, vars)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'running', '{}')",
+        params![id, case_id, flow_id, flow_version, entry_node_id],
     )?;
     Ok(())
 }
@@ -246,46 +341,38 @@ pub fn save_run_state(
     Ok(())
 }
 
+const RUN_COLS: &str =
+    "id, case_id, flow_id, flow_version, entry_node_id, status, vars, result, error, event_count";
+
+fn run_from_row(r: &rusqlite::Row) -> rusqlite::Result<RunRow> {
+    Ok(RunRow {
+        id: r.get(0)?,
+        case_id: r.get(1)?,
+        flow_id: r.get(2)?,
+        flow_version: r.get(3)?,
+        entry_node_id: r.get(4)?,
+        status: r.get(5)?,
+        vars: r.get(6)?,
+        result: r.get(7)?,
+        error: r.get(8)?,
+        event_count: r.get(9)?,
+    })
+}
+
 pub fn get_run(conn: &Connection, run_id: &str) -> Result<Option<RunRow>> {
     conn.query_row(
-        "SELECT id, case_id, flow_id, entry_node_id, status, vars, result, error, event_count
-         FROM runs WHERE id = ?1",
+        &format!("SELECT {RUN_COLS} FROM runs WHERE id = ?1"),
         params![run_id],
-        |r| {
-            Ok(RunRow {
-                id: r.get(0)?,
-                case_id: r.get(1)?,
-                flow_id: r.get(2)?,
-                entry_node_id: r.get(3)?,
-                status: r.get(4)?,
-                vars: r.get(5)?,
-                result: r.get(6)?,
-                error: r.get(7)?,
-                event_count: r.get(8)?,
-            })
-        },
+        run_from_row,
     )
     .optional()
 }
 
 pub fn get_run_for_case(conn: &Connection, case_id: &str) -> Result<Option<RunRow>> {
     conn.query_row(
-        "SELECT id, case_id, flow_id, entry_node_id, status, vars, result, error, event_count
-         FROM runs WHERE case_id = ?1 ORDER BY created_at LIMIT 1",
+        &format!("SELECT {RUN_COLS} FROM runs WHERE case_id = ?1 ORDER BY created_at LIMIT 1"),
         params![case_id],
-        |r| {
-            Ok(RunRow {
-                id: r.get(0)?,
-                case_id: r.get(1)?,
-                flow_id: r.get(2)?,
-                entry_node_id: r.get(3)?,
-                status: r.get(4)?,
-                vars: r.get(5)?,
-                result: r.get(6)?,
-                error: r.get(7)?,
-                event_count: r.get(8)?,
-            })
-        },
+        run_from_row,
     )
     .optional()
 }

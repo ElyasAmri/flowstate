@@ -16,8 +16,8 @@ path = "src/main.rs"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 axum = "0.8"
-# Serves the built web surfaces (web/dist) from the runtime process.
-tower-http = { version = "0.6", features = ["fs"] }
+# Serves the built web surfaces (web/dist); CORS for the studio's webview.
+tower-http = { version = "0.6", features = ["fs", "cors"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
 # Bundled SQLite: zero system dependencies, air-gap friendly. The store layer
 # is the Postgres seam — swapped when M3's concurrent queue lands.

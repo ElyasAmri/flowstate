@@ -98,6 +98,26 @@ pub struct DoorView {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FlowVersionView {
+    pub version: i64,
+    pub published_at: String,
+    pub published_by: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowSummary {
+    pub id: String,
+    pub title: String,
+    pub node_count: usize,
+    /// Latest published version, if any.
+    pub latest_version: Option<i64>,
+    /// True when the draft differs from the latest published version.
+    pub draft_dirty: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CaseView {
     pub reference_no: String,
     pub flow_id: String,
@@ -374,8 +394,11 @@ impl Core {
             .collect()
     }
 
-    /// Everything a run can reach: the channel registry plus all stored flows
-    /// (for nested-flow channels). Loaded up front; fine at pilot scale.
+    /// Everything a run can reach: the channel registry plus the latest
+    /// published flows (for nested-flow channels — drafts are never run on a
+    /// citizen's behalf). Loaded up front; fine at pilot scale. Known
+    /// limitation: nested flows resolve to latest-published at execution
+    /// time, not pinned at submission (full graph pinning is future work).
     fn run_context(&self) -> CoreResult<RunContext> {
         let channels = self
             .list_channels()?
@@ -383,11 +406,116 @@ impl Core {
             .map(|c| (c.id.clone(), c))
             .collect();
         let flows = self
-            .list_flows()?
+            .published_flows()?
             .into_iter()
             .map(|f| (f.id.clone(), f))
             .collect();
         Ok(RunContext { channels, flows })
+    }
+
+    // --- publish lifecycle -----------------------------------------------------
+
+    /// Snapshot the draft as the next immutable published version. Citizens
+    /// submit against published versions only; running cases stay pinned to
+    /// the version they started on.
+    pub fn publish(&self, flow_id: &str, published_by: Option<&str>) -> CoreResult<(String, i64)> {
+        let flow = self.get_flow(flow_id)?;
+        // Structural sanity; full validation lives in the studio compiler.
+        for edge in &flow.edges {
+            let ok = |id: &str| flow.nodes.iter().any(|n| n.id == id);
+            if !ok(&edge.from) || !ok(&edge.to) {
+                return Err(CoreError::BadRequest(format!(
+                    "edge {} references a missing node; fix the flow before publishing",
+                    edge.id
+                )));
+            }
+        }
+        if flow.nodes.is_empty() {
+            return Err(CoreError::BadRequest("cannot publish an empty flow".into()));
+        }
+        let version = store::publish_flow_version(
+            &self.lock(),
+            flow_id,
+            &serde_json::to_string(&flow)?,
+            published_by,
+        )?;
+        Ok((flow_id.to_string(), version))
+    }
+
+    /// The latest published definition, or a clear error when none exists.
+    fn latest_published(&self, flow_id: &str) -> CoreResult<(i64, FlowDefinition)> {
+        let (version, raw) = store::latest_published(&self.lock(), flow_id)?.ok_or_else(|| {
+            CoreError::BadRequest(format!(
+                "flow {flow_id:?} has no published version; publish it first"
+            ))
+        })?;
+        Ok((version, serde_json::from_str(&raw)?))
+    }
+
+    /// The definition a run must execute: its pinned published version, or
+    /// the draft for legacy runs created before versioning.
+    fn pinned_flow(&self, run: &store::RunRow) -> CoreResult<FlowDefinition> {
+        match run.flow_version {
+            Some(v) => {
+                let raw = store::flow_version(&self.lock(), &run.flow_id, v)?.ok_or_else(|| {
+                    CoreError::Internal(format!(
+                        "run {} pins {}@v{v}, which is missing",
+                        run.id, run.flow_id
+                    ))
+                })?;
+                Ok(serde_json::from_str(&raw)?)
+            }
+            None => self.get_flow(&run.flow_id),
+        }
+    }
+
+    fn published_flows(&self) -> CoreResult<Vec<FlowDefinition>> {
+        store::latest_published_all(&self.lock())?
+            .iter()
+            .map(|raw| serde_json::from_str(raw).map_err(CoreError::from))
+            .collect()
+    }
+
+    pub fn flow_versions(&self, flow_id: &str) -> CoreResult<Vec<FlowVersionView>> {
+        // 404 for a flow that never existed; a draft with no versions is [].
+        self.get_flow(flow_id)?;
+        Ok(store::list_flow_versions(&self.lock(), flow_id)?
+            .into_iter()
+            .map(|v| FlowVersionView {
+                version: v.version,
+                published_at: v.published_at,
+                published_by: v.published_by,
+            })
+            .collect())
+    }
+
+    pub fn flow_version(&self, flow_id: &str, version: i64) -> CoreResult<FlowDefinition> {
+        let raw = store::flow_version(&self.lock(), flow_id, version)?.ok_or_else(|| {
+            CoreError::NotFound(format!("flow {flow_id:?} has no version {version}"))
+        })?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    /// Studio listing: drafts with their publish state.
+    pub fn flow_summaries(&self) -> CoreResult<Vec<FlowSummary>> {
+        let guard = self.lock();
+        let mut out = Vec::new();
+        for raw in store::list_flows(&guard)? {
+            let flow: FlowDefinition = serde_json::from_str(&raw)?;
+            let latest = store::latest_published(&guard, &flow.id)?;
+            let (latest_version, dirty) = match &latest {
+                Some((v, published_raw)) => (Some(*v), *published_raw != raw),
+                None => (None, true),
+            };
+            out.push(FlowSummary {
+                id: flow.id,
+                title: flow.title,
+                node_count: flow.nodes.len(),
+                latest_version,
+                draft_dirty: dirty,
+            });
+        }
+        Ok(out)
     }
 
     /// Every submittable door across published flows: channel nodes bound to
@@ -395,7 +523,7 @@ impl Core {
     /// (the union of the channel's `returns` fields, first declaration wins).
     /// This is what a citizen-facing client renders as a form.
     pub fn doors(&self) -> CoreResult<Vec<DoorView>> {
-        let flows = self.list_flows()?;
+        let flows = self.published_flows()?;
         let channels: std::collections::BTreeMap<String, ChannelDefinition> = self
             .list_channels()?
             .into_iter()
@@ -456,8 +584,9 @@ impl Core {
         door_id: &str,
         payload: BTreeMap<String, Value>,
     ) -> CoreResult<CaseView> {
-        // Read phase (short lock): load definitions, validate the door.
-        let flow = self.get_flow(flow_id)?;
+        // Read phase (short lock): the latest PUBLISHED definition — drafts
+        // are never run on a citizen's behalf.
+        let (flow_version, flow) = self.latest_published(flow_id)?;
         let door = flow
             .nodes
             .iter()
@@ -486,10 +615,11 @@ impl Core {
                 &case_id,
                 &reference,
                 flow_id,
+                flow_version,
                 &serde_json::to_string(&payload)?,
                 "running",
             )?;
-            store::create_run(&tx, &run_id, &case_id, flow_id, door_id)?;
+            store::create_run(&tx, &run_id, &case_id, flow_id, flow_version, door_id)?;
             let mut writer = EventWriter {
                 run_id: run_id.clone(),
                 seq: 0,
@@ -498,12 +628,17 @@ impl Core {
             // The full definition is pinned into the trail: the audit log is
             // self-contained, and replay uses the flow as it ran, immune to
             // edits made afterwards. (Nested flows and channels are not yet
-            // pinned — that lands with flow versioning in Phase 2.)
+            // pinned — they resolve to latest-published at execution time.)
             writer.append(
                 &tx,
                 "case_submitted",
                 Some(door_id),
-                serde_json::json!({ "payload": payload, "flowId": flow_id, "flow": flow }),
+                serde_json::json!({
+                    "payload": payload,
+                    "flowId": flow_id,
+                    "flowVersion": flow_version,
+                    "flow": flow,
+                }),
             )?;
             persist_segment(&tx, &mut writer, &case_id, &engine, effects.calls)?;
             save_snapshot(&tx, &run_id, &case_id, &engine, writer.seq)?;
@@ -568,8 +703,9 @@ impl Core {
         resolved_by: Option<&str>,
         note: Option<&str>,
     ) -> CoreResult<()> {
-        // Execute (no lock): rebuild the suspended run and resume it.
-        let flow = self.get_flow(&run.flow_id)?;
+        // Execute (no lock): rebuild the suspended run — on the flow version
+        // it is pinned to — and resume it.
+        let flow = self.pinned_flow(run)?;
         let ctx = self.run_context()?;
         let vars: BTreeMap<String, Value> = serde_json::from_str(&run.vars)?;
         let mut engine = FlowRun::restore(
@@ -639,7 +775,7 @@ impl Core {
         if run.status != "waiting" {
             return Ok(false);
         }
-        let flow = self.get_flow(&run.flow_id)?;
+        let flow = self.pinned_flow(&run)?;
         let ctx = self.run_context()?;
         let vars: BTreeMap<String, Value> = serde_json::from_str(&run.vars)?;
         let mut engine = FlowRun::restore_timer(

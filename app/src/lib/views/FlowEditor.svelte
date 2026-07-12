@@ -19,6 +19,7 @@
   import NodePalette from "../flow/components/NodePalette.svelte";
   import NodeInspector from "../flow/components/NodeInspector.svelte";
   import RunPanel from "../flow/components/RunPanel.svelte";
+  import DeployPanel from "../flow/components/DeployPanel.svelte";
   // Self-import so a nested-flow window can host another editor (the modern
   // replacement for the deprecated `<svelte:self>`).
   import Self from "./FlowEditor.svelte";
@@ -243,6 +244,8 @@
   // editor), or null when none. A nested editor can itself open further nests,
   // so this supports arbitrary drill-in depth.
   let openNestedId = $state<string | null>(null);
+  /** Whether the deploy-to-server drawer is open. */
+  let deployOpen = $state(false);
   function openNested(flowId: string) {
     openNestedId = flowId;
   }
@@ -375,6 +378,13 @@
       <span class="text-xs text-zinc-500" data-testid="flow-counts">
         {editor.flow.nodes.length} nodes · {editor.flow.edges.length} transitions
       </span>
+      <button
+        type="button"
+        class="rounded-lg border border-black/10 px-2.5 py-1 text-xs font-medium hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/10"
+        title="Deploy this flow to a runtime server and publish a version"
+        data-testid="deploy-open"
+        onclick={() => (deployOpen = !deployOpen)}>↑ Deploy</button
+      >
     </div>
   </header>
 
@@ -398,12 +408,19 @@
     </div>
   {/if}
 
-  <div class="flex min-h-0 flex-1">
+  <div class="relative flex min-h-0 flex-1">
     <NodePalette onadd={handleAdd} />
     <div class="min-h-0 flex-1">
       <FlowCanvas {editor} {activeNodeId} {activeEdgeId} {fitBox} onnodeactivate={handleNodeActivate} />
     </div>
     <NodeInspector {editor} onsubmit={openSubmit} onopenflow={openNested} />
+    {#if deployOpen}
+      <DeployPanel
+        flow={editor.serialize()}
+        channels={editor.channels}
+        onclose={() => (deployOpen = false)}
+      />
+    {/if}
   </div>
 </div>
 
