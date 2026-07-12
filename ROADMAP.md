@@ -150,6 +150,10 @@ and the two web surfaces can be built in parallel.
 > upload, the notification connector, and dry-run simulation. (Full
 > studio-editing-over-server-API was replaced by the deploy model: author
 > locally, deploy explicitly — revisit if multi-author editing is needed.)
+> The notification connector is in: an optional contact on submission,
+> durable notification rows with backoff, delivered as structured JSON to a
+> webhook gateway (the shape SMS/email providers consume). Remaining:
+> citizen OTP identity, document upload, dry-run simulation.
 
 **Exit:** the full demo scenario, for real: citizen submits with a document on
 one machine, agent classifies, bureaucrat gets notified and decides on another

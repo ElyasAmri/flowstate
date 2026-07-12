@@ -91,10 +91,11 @@ export const submit = (
   flowId: string,
   doorId: string,
   payload: Record<string, string | number | boolean>,
+  contact?: string,
 ) =>
   request<CaseView>(
     `/api/flows/${encodeURIComponent(flowId)}/doors/${encodeURIComponent(doorId)}/submit`,
-    { method: "POST", body: JSON.stringify({ payload }) },
+    { method: "POST", body: JSON.stringify({ payload, contact: contact || null }) },
   );
 
 export const caseByReference = (reference: string) =>

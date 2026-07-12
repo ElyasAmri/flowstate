@@ -13,6 +13,7 @@
   let loadError = $state("");
   let selectedIdx = $state(0);
   let values = $state<Record<string, string>>({});
+  let contact = $state("");
   let submitting = $state(false);
   let submitError = $state("");
   let submitted = $state<CaseView | null>(null);
@@ -58,7 +59,7 @@
         payload[f.name] =
           f.type === "number" && raw !== "" ? Number(raw) : raw;
       }
-      submitted = await submit(door.flowId, door.doorId, payload);
+      submitted = await submit(door.flowId, door.doorId, payload, contact.trim());
     } catch (e) {
       submitError = String(e);
     } finally {
@@ -178,6 +179,15 @@
             {/if}
           </label>
         {/each}
+
+        <label class="field">
+          <span>{t("contactLabel")}</span>
+          <input
+            dir="ltr"
+            value={contact}
+            oninput={(e) => (contact = e.currentTarget.value)}
+          />
+        </label>
 
         {#if submitError}<p class="error">{submitError}</p>{/if}
         <button class="primary" type="submit" disabled={submitting}>

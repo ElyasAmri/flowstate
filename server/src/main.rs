@@ -5,6 +5,8 @@
 //!   FLOWSTATE_API_TOKEN  bearer token for staff /api (unset: no auth — dev only)
 //!   FLOWSTATE_LISTEN     listen address              (default: 127.0.0.1:8080)
 //!   FLOWSTATE_WEB_DIR    built web surfaces to serve (default: web/dist, optional)
+//!   FLOWSTATE_NOTIFY_WEBHOOK  gateway URL POSTed when a case resolves (optional)
+//!   FLOWSTATE_NOTIFY_TOKEN    bearer token for that gateway (optional)
 
 use flowstate_server::api;
 use flowstate_server::effects::load_registry;
@@ -31,10 +33,18 @@ async fn main() {
         eprintln!("warning: FLOWSTATE_API_TOKEN unset; the API is unauthenticated (dev only)");
     }
 
-    let core = Arc::new(
-        Core::open(&db, backends, api_token)
-            .unwrap_or_else(|e| panic!("opening store {db}: {e:?}")),
-    );
+    let mut core = Core::open(&db, backends, api_token)
+        .unwrap_or_else(|e| panic!("opening store {db}: {e:?}"));
+    if let Ok(url) = std::env::var("FLOWSTATE_NOTIFY_WEBHOOK") {
+        core.notify = Some(flowstate_server::notify::NotifyConfig {
+            webhook_url: url.clone(),
+            token: std::env::var("FLOWSTATE_NOTIFY_TOKEN").ok(),
+        });
+        println!("citizen notifications -> {url}");
+    } else {
+        eprintln!("note: FLOWSTATE_NOTIFY_WEBHOOK unset; notifications recorded as skipped");
+    }
+    let core = Arc::new(core);
 
     // First boot: create the admin account (password from
     // FLOWSTATE_ADMIN_PASSWORD, else generated and printed exactly once).
@@ -54,15 +64,20 @@ async fn main() {
         Err(e) => eprintln!("warning: startup recovery failed: {e:?}"),
     }
 
-    // The timer scheduler: wake parked runs whose wait has elapsed.
+    // The scheduler: wake parked runs whose wait has elapsed, and deliver
+    // due citizen notifications (with backoff on gateway failures).
     let scheduler = core.clone();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             let core = scheduler.clone();
-            let fired = tokio::task::spawn_blocking(move || core.fire_due_timers()).await;
-            if let Ok(Err(e)) = fired {
-                eprintln!("warning: timer sweep failed: {e:?}");
+            let swept = tokio::task::spawn_blocking(move || {
+                core.fire_due_timers()?;
+                core.deliver_due_notifications()
+            })
+            .await;
+            if let Ok(Err(e)) = swept {
+                eprintln!("warning: scheduler sweep failed: {e:?}");
             }
         }
     });

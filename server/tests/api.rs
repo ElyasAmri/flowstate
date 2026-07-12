@@ -830,3 +830,158 @@ async fn running_cases_stay_pinned_to_their_published_version() {
 
     cleanup(&db);
 }
+
+/// Rows in the notifications table as (status, attempts, contact).
+fn notification_rows(db: &str) -> Vec<(String, i64, String)> {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT status, attempts, contact FROM notifications ORDER BY created_at")
+        .unwrap();
+    let rows = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    rows
+}
+
+#[tokio::test]
+async fn notifications_deliver_to_the_webhook_gateway() {
+    // An in-process gateway that records what it receives.
+    type Seen = Arc<tokio::sync::Mutex<Vec<(Option<String>, Value)>>>;
+    let seen: Seen = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let gateway = Router::new()
+        .route(
+            "/hook",
+            axum::routing::post(
+                |axum::extract::State(seen): axum::extract::State<Seen>,
+                 headers: axum::http::HeaderMap,
+                 axum::Json(body): axum::Json<Value>| async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    seen.lock().await.push((auth, body));
+                    StatusCode::NO_CONTENT
+                },
+            ),
+        )
+        .with_state(seen.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, gateway).await.unwrap() });
+
+    let db = temp_db();
+    let mut core = Core::open(&db, registry(), None).unwrap();
+    core.notify = Some(flowstate_server::notify::NotifyConfig {
+        webhook_url: format!("http://{gateway_addr}/hook"),
+        token: Some("gw-secret".to_string()),
+    });
+    let core = Arc::new(core);
+    let api = app(core.clone());
+    call(&api, "PUT", "/api/channels/ch-app", Some(ui_channel("ch-app", "App"))).await;
+    call(&api, "PUT", "/api/channels/ch-desk", Some(ui_channel("ch-desk", "Desk"))).await;
+    call(&api, "PUT", "/api/flows/gate", Some(gate_flow())).await;
+    publish(&api, "gate").await;
+
+    // With a contact: nothing is sent while the case is merely suspended.
+    let (_, case) = call(&api, "POST", "/api/flows/gate/doors/n-door/submit",
+        Some(json!({ "payload": { "applicant": "Huda", "proof": "lease" },
+                     "contact": "huda@example.qa" }))).await;
+    assert_eq!(case["status"], "awaiting_human");
+    assert!(notification_rows(&db).is_empty(), "no notification before resolution");
+
+    // Resolution enqueues; the sweep delivers exactly once.
+    let task_id = case["pendingTask"]["id"].as_str().unwrap().to_string();
+    call(&api, "POST", &format!("/api/tasks/{task_id}/resolve"),
+        Some(json!({ "decision": "approve" }))).await;
+    let rows = notification_rows(&db);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "pending");
+    let c = core.clone();
+    let delivered = tokio::task::spawn_blocking(move || c.deliver_due_notifications())
+        .await.unwrap().unwrap();
+    assert_eq!(delivered, 1);
+    let c = core.clone();
+    let again = tokio::task::spawn_blocking(move || c.deliver_due_notifications())
+        .await.unwrap().unwrap();
+    assert_eq!(again, 0, "delivery is once");
+    assert_eq!(notification_rows(&db)[0].0, "sent");
+
+    // The gateway received the structured payload, authenticated.
+    let seen = seen.lock().await;
+    assert_eq!(seen.len(), 1);
+    let (auth, body) = &seen[0];
+    assert_eq!(auth.as_deref(), Some("Bearer gw-secret"));
+    assert_eq!(body["reference"], case["referenceNo"]);
+    assert_eq!(body["contact"], "huda@example.qa");
+    assert_eq!(body["caseStatus"], "done");
+    assert_eq!(body["outcome"], "issued");
+    drop(seen);
+
+    // Without a contact: no notification at all.
+    let (_, case2) = call(&api, "POST", "/api/flows/gate/doors/n-door/submit",
+        Some(json!({ "payload": { "applicant": "Omar", "proof": "lease" } }))).await;
+    let task2 = case2["pendingTask"]["id"].as_str().unwrap().to_string();
+    call(&api, "POST", &format!("/api/tasks/{task2}/resolve"),
+        Some(json!({ "decision": "reject" }))).await;
+    assert_eq!(notification_rows(&db).len(), 1, "contactless cases notify nobody");
+
+    cleanup(&db);
+}
+
+#[tokio::test]
+async fn notification_failures_back_off_and_unconfigured_gateways_skip() {
+    // Gateway that refuses connections (nothing listens on the port).
+    let db = temp_db();
+    let mut core = Core::open(&db, registry(), None).unwrap();
+    core.notify = Some(flowstate_server::notify::NotifyConfig {
+        webhook_url: "http://127.0.0.1:9/hook".to_string(),
+        token: None,
+    });
+    let core = Arc::new(core);
+    let api = app(core.clone());
+    call(&api, "PUT", "/api/channels/ch-app", Some(ui_channel("ch-app", "App"))).await;
+    call(&api, "PUT", "/api/channels/ch-desk", Some(ui_channel("ch-desk", "Desk"))).await;
+    call(&api, "PUT", "/api/flows/gate", Some(gate_flow())).await;
+    publish(&api, "gate").await;
+    let (_, case) = call(&api, "POST", "/api/flows/gate/doors/n-door/submit",
+        Some(json!({ "payload": { "applicant": "A", "proof": "x" },
+                     "contact": "a@example.qa" }))).await;
+    let task = case["pendingTask"]["id"].as_str().unwrap().to_string();
+    call(&api, "POST", &format!("/api/tasks/{task}/resolve"),
+        Some(json!({ "decision": "approve" }))).await;
+
+    let c = core.clone();
+    let delivered = tokio::task::spawn_blocking(move || c.deliver_due_notifications())
+        .await.unwrap().unwrap();
+    assert_eq!(delivered, 0);
+    let rows = notification_rows(&db);
+    assert_eq!(rows[0].0, "pending", "failed delivery stays pending for retry");
+    assert_eq!(rows[0].1, 1, "one attempt recorded");
+    // The next attempt is backed off into the future, so an immediate sweep
+    // does not retry.
+    let c = core.clone();
+    let retried = tokio::task::spawn_blocking(move || c.deliver_due_notifications())
+        .await.unwrap().unwrap();
+    assert_eq!(retried, 0);
+    assert_eq!(notification_rows(&db)[0].1, 1, "backoff prevents hot-looping");
+    cleanup(&db);
+
+    // No gateway configured at all: the row is recorded as skipped.
+    let db2 = temp_db();
+    let core2 = Arc::new(Core::open(&db2, registry(), None).unwrap());
+    let api2 = app(core2);
+    call(&api2, "PUT", "/api/channels/ch-app", Some(ui_channel("ch-app", "App"))).await;
+    call(&api2, "PUT", "/api/channels/ch-desk", Some(ui_channel("ch-desk", "Desk"))).await;
+    call(&api2, "PUT", "/api/flows/gate", Some(gate_flow())).await;
+    publish(&api2, "gate").await;
+    let (_, case) = call(&api2, "POST", "/api/flows/gate/doors/n-door/submit",
+        Some(json!({ "payload": { "applicant": "B", "proof": "x" },
+                     "contact": "b@example.qa" }))).await;
+    let task = case["pendingTask"]["id"].as_str().unwrap().to_string();
+    call(&api2, "POST", &format!("/api/tasks/{task}/resolve"),
+        Some(json!({ "decision": "approve" }))).await;
+    assert_eq!(notification_rows(&db2)[0].0, "skipped");
+    cleanup(&db2);
+}

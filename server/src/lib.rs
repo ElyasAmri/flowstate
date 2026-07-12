@@ -13,4 +13,5 @@ pub mod engine;
 pub mod executor;
 pub mod expr;
 pub mod model;
+pub mod notify;
 pub mod store;

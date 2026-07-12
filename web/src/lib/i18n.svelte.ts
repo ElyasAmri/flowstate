@@ -31,6 +31,10 @@ const dict = {
     ar: "لا توجد خدمات متاحة حالياً.",
     en: "No services are available right now.",
   },
+  contactLabel: {
+    ar: "بريد إلكتروني أو هاتف لتنبيهك عند صدور القرار (اختياري)",
+    en: "Email or phone to notify you of the decision (optional)",
+  },
   required: { ar: "مطلوب", en: "required" },
   // statuses (case-level)
   status_running: { ar: "قيد المعالجة", en: "Processing" },

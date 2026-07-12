@@ -298,6 +298,9 @@ struct SubmitBody {
     /// Scalar payload fields; each becomes a flow variable of the same name.
     #[serde(default)]
     payload: BTreeMap<String, Value>,
+    /// Optional contact (email/phone) notified when the case resolves.
+    #[serde(default)]
+    contact: Option<String>,
 }
 
 async fn submit(
@@ -305,7 +308,13 @@ async fn submit(
     Path((flow_id, door_id)): Path<(String, String)>,
     Json(body): Json<SubmitBody>,
 ) -> Result<Json<CaseView>, CoreError> {
-    blocking(move || core.submit(&flow_id, &door_id, body.payload))
+    let contact = body
+        .contact
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(str::to_string);
+    blocking(move || core.submit(&flow_id, &door_id, body.payload, contact.as_deref()))
         .await
         .map(Json)
 }

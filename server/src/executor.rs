@@ -30,6 +30,8 @@ pub struct Core {
     pub backends: BackendRegistry,
     /// When set, /api requests must carry `Authorization: Bearer <token>`.
     pub api_token: Option<String>,
+    /// Outbound notification gateway; None records notifications as skipped.
+    pub notify: Option<crate::notify::NotifyConfig>,
 }
 
 #[derive(Debug)]
@@ -249,6 +251,7 @@ impl Core {
             conn: Mutex::new(conn),
             backends,
             api_token,
+            notify: None,
         })
     }
 
@@ -583,6 +586,7 @@ impl Core {
         flow_id: &str,
         door_id: &str,
         payload: BTreeMap<String, Value>,
+        contact: Option<&str>,
     ) -> CoreResult<CaseView> {
         // Read phase (short lock): the latest PUBLISHED definition — drafts
         // are never run on a citizen's behalf.
@@ -616,6 +620,7 @@ impl Core {
                 &reference,
                 flow_id,
                 flow_version,
+                contact,
                 &serde_json::to_string(&payload)?,
                 "running",
             )?;
@@ -641,7 +646,7 @@ impl Core {
                 }),
             )?;
             persist_segment(&tx, &mut writer, &case_id, &engine, effects.calls)?;
-            save_snapshot(&tx, &run_id, &case_id, &engine, writer.seq)?;
+            save_snapshot(&tx, &run_id, &case_id, &engine, writer.seq, self.notify.is_some())?;
             tx.commit().map_err(CoreError::from)?;
         }
         self.case_by_reference(&reference)
@@ -743,7 +748,7 @@ impl Core {
             }),
         )?;
         persist_segment(&tx, &mut writer, &task.case_id, &engine, effects.calls)?;
-        save_snapshot(&tx, &run.id, &task.case_id, &engine, writer.seq)?;
+        save_snapshot(&tx, &run.id, &task.case_id, &engine, writer.seq, self.notify.is_some())?;
         tx.commit().map_err(CoreError::from)?;
         Ok(())
     }
@@ -811,9 +816,60 @@ impl Core {
             serde_json::json!({ "timerId": timer.id, "seconds": timer.seconds }),
         )?;
         persist_segment(&tx, &mut writer, &timer.case_id, &engine, effects.calls)?;
-        save_snapshot(&tx, &run.id, &timer.case_id, &engine, writer.seq)?;
+        save_snapshot(&tx, &run.id, &timer.case_id, &engine, writer.seq, self.notify.is_some())?;
         tx.commit().map_err(CoreError::from)?;
         Ok(true)
+    }
+
+    /// Deliver every due notification through the configured gateway,
+    /// recording success or scheduling the next backoff attempt. Returns the
+    /// count delivered.
+    pub fn deliver_due_notifications(&self) -> CoreResult<usize> {
+        let due = store::due_notifications(&self.lock())?;
+        if due.is_empty() {
+            return Ok(0);
+        }
+        let Some(config) = &self.notify else {
+            return Ok(0);
+        };
+        let mut delivered = 0;
+        for n in due {
+            let (reference, status, outcome) = {
+                let guard = self.lock();
+                let reference = store::case_reference(&guard, &n.case_id)?
+                    .unwrap_or_else(|| n.case_id.clone());
+                let case = store::get_case_by_reference(&guard, &reference)?;
+                let status = case.map(|c| c.status).unwrap_or_default();
+                let outcome = store::get_run_for_case(&guard, &n.case_id)?
+                    .and_then(|r| {
+                        let vars: BTreeMap<String, Value> =
+                            serde_json::from_str(&r.vars).ok()?;
+                        match vars.get("outcome") {
+                            Some(Value::Str(s)) => Some(s.clone()),
+                            _ => None,
+                        }
+                    });
+                (reference, status, outcome)
+            };
+            let payload = crate::notify::NotificationPayload {
+                reference: &reference,
+                contact: &n.contact,
+                case_status: &status,
+                outcome: outcome.as_deref(),
+                message: &n.body,
+            };
+            // Delivery happens outside the lock; the gateway may be slow.
+            match crate::notify::deliver(config, &payload) {
+                Ok(()) => {
+                    store::mark_notification_sent(&self.lock(), &n.id)?;
+                    delivered += 1;
+                }
+                Err(e) => {
+                    store::mark_notification_failed(&self.lock(), &n.id, &e, 5)?;
+                }
+            }
+        }
+        Ok(delivered)
     }
 
     /// Startup recovery: finish work that was acknowledged but interrupted —
@@ -1224,13 +1280,16 @@ fn persist_segment(
     Ok(())
 }
 
-/// Map engine → (run status, case status) and store the run snapshot.
+/// Map engine → (run status, case status), store the run snapshot, and — on
+/// a terminal state with a contact on file — enqueue the citizen
+/// notification in the same transaction.
 fn save_snapshot(
     conn: &Connection,
     run_id: &str,
     case_id: &str,
     engine: &FlowRun,
     event_count: i64,
+    notifier_configured: bool,
 ) -> CoreResult<()> {
     let (run_status, case_status) = match engine.status {
         RunStatus::Awaiting => ("awaiting", "awaiting_human"),
@@ -1251,5 +1310,27 @@ fn save_snapshot(
         event_count,
     )?;
     store::set_case_status(conn, case_id, case_status)?;
+    if matches!(case_status, "done" | "failed") {
+        if let Some(contact) = store::case_contact(conn, case_id)? {
+            let reference =
+                store::case_reference(conn, case_id)?.unwrap_or_else(|| case_id.to_string());
+            // The flow's citizen-facing message when it drafted one, else a
+            // neutral bilingual line the gateway can pass through as-is.
+            let body = if engine.result.is_empty() {
+                format!("تم تحديث حالة طلبك {reference}. / Your application {reference} has been updated.")
+            } else {
+                engine.result.clone()
+            };
+            let status = if notifier_configured { "pending" } else { "skipped" };
+            store::create_notification(
+                conn,
+                &Uuid::new_v4().to_string(),
+                case_id,
+                &contact,
+                &body,
+                status,
+            )?;
+        }
+    }
     Ok(())
 }

@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS cases (
   reference_no  TEXT NOT NULL UNIQUE,
   flow_id       TEXT NOT NULL,
   flow_version  INTEGER,
+  contact       TEXT,
   payload       TEXT NOT NULL,
   status        TEXT NOT NULL,
   created_at    TEXT NOT NULL DEFAULT (datetime('now')),
@@ -104,6 +105,19 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at  TEXT NOT NULL DEFAULT (datetime('now')),
   expires_at  TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS notifications (
+  id               TEXT PRIMARY KEY,
+  case_id          TEXT NOT NULL REFERENCES cases(id),
+  contact          TEXT NOT NULL,
+  body             TEXT NOT NULL,
+  status           TEXT NOT NULL,
+  attempts         INTEGER NOT NULL DEFAULT 0,
+  last_error       TEXT,
+  next_attempt_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  created_at       TEXT NOT NULL DEFAULT (datetime('now')),
+  sent_at          TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_notifications_due ON notifications(status, next_attempt_at);
 ";
 
 pub fn open(path: &str) -> Result<Connection> {
@@ -116,6 +130,7 @@ pub fn open(path: &str) -> Result<Connection> {
     for ddl in [
         "ALTER TABLE cases ADD COLUMN flow_version INTEGER",
         "ALTER TABLE runs ADD COLUMN flow_version INTEGER",
+        "ALTER TABLE cases ADD COLUMN contact TEXT",
     ] {
         let _ = conn.execute(ddl, []);
     }
@@ -248,15 +263,26 @@ pub fn create_case(
     reference_no: &str,
     flow_id: &str,
     flow_version: i64,
+    contact: Option<&str>,
     payload_json: &str,
     status: &str,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO cases (id, reference_no, flow_id, flow_version, payload, status)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![id, reference_no, flow_id, flow_version, payload_json, status],
+        "INSERT INTO cases (id, reference_no, flow_id, flow_version, contact, payload, status)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![id, reference_no, flow_id, flow_version, contact, payload_json, status],
     )?;
     Ok(())
+}
+
+pub fn case_contact(conn: &Connection, case_id: &str) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT contact FROM cases WHERE id = ?1",
+        params![case_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .map(|o| o.flatten())
 }
 
 pub fn set_case_status(conn: &Connection, case_id: &str, status: &str) -> Result<()> {
@@ -604,6 +630,79 @@ pub fn session_user(conn: &Connection, token_hash: &str) -> Result<Option<UserRo
 
 pub fn delete_session(conn: &Connection, token_hash: &str) -> Result<()> {
     conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![token_hash])?;
+    Ok(())
+}
+
+// --- notifications -------------------------------------------------------------------
+
+pub struct NotificationRow {
+    pub id: String,
+    pub case_id: String,
+    pub contact: String,
+    pub body: String,
+    pub attempts: i64,
+}
+
+pub fn create_notification(
+    conn: &Connection,
+    id: &str,
+    case_id: &str,
+    contact: &str,
+    body: &str,
+    status: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO notifications (id, case_id, contact, body, status)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, case_id, contact, body, status],
+    )?;
+    Ok(())
+}
+
+pub fn due_notifications(conn: &Connection) -> Result<Vec<NotificationRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, case_id, contact, body, attempts FROM notifications
+         WHERE status = 'pending' AND next_attempt_at <= datetime('now')
+         ORDER BY created_at",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(NotificationRow {
+            id: r.get(0)?,
+            case_id: r.get(1)?,
+            contact: r.get(2)?,
+            body: r.get(3)?,
+            attempts: r.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn mark_notification_sent(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE notifications SET status = 'sent', sent_at = datetime('now'),
+                attempts = attempts + 1 WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// Record a delivery failure: schedule the next attempt with exponential
+/// backoff, or mark the notification failed once attempts are exhausted.
+pub fn mark_notification_failed(
+    conn: &Connection,
+    id: &str,
+    error: &str,
+    max_attempts: i64,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE notifications SET
+            attempts = attempts + 1,
+            last_error = ?2,
+            status = CASE WHEN attempts + 1 >= ?3 THEN 'failed' ELSE 'pending' END,
+            next_attempt_at = datetime('now', '+' || (30 * (1 << attempts)) || ' seconds')
+         WHERE id = ?1",
+        params![id, error, max_attempts],
+    )?;
     Ok(())
 }
 
