@@ -1,0 +1,30 @@
+{
+  "name": "constrained verdicts: two invalid replies fail the run",
+  "description": "When the retry also fails to produce an allowed verdict, the run errors rather than branching on a malformed verdict. A verdict outside the allowed set counts as invalid.",
+  "flow": {
+    "id": "verdict-fails",
+    "title": "Verdict fails",
+    "nodes": [
+      { "id": "n-door", "kind": "channel", "label": "Door", "channelId": "ch-door", "position": { "x": 0, "y": 0 } },
+      { "id": "n-agent", "kind": "agent", "label": "Assess", "agentRef": "assessor", "prompt": "Assess {{proof}}", "verdicts": ["sufficient", "ambiguous"], "position": { "x": 200, "y": 0 } },
+      { "id": "n-out", "kind": "action", "op": "log", "label": "Done", "message": "ok", "position": { "x": 400, "y": 0 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n-door", "to": "n-agent" },
+      { "id": "e2", "from": "n-agent", "to": "n-out" }
+    ]
+  },
+  "entryNodeId": "n-door",
+  "payload": { "proof": "note" },
+  "agent": [
+    { "text": "Hard to say." },
+    { "text": "VERDICT: maybe" }
+  ],
+  "expect": {
+    "status": "error",
+    "error": "Error: agent did not return a valid verdict (allowed: sufficient, ambiguous)",
+    "vars": { "proof": "note" },
+    "result": "",
+    "visited": ["n-door", "n-agent"]
+  }
+}

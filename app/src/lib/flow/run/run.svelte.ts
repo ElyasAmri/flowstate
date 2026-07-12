@@ -205,18 +205,8 @@ export class FlowRun {
    *  at a human gate (the loop returns; resolve() resumes it). */
   private async execute(node: FlowNode): Promise<Outcome | null> {
     switch (node.kind) {
-      case "agent": {
-        const prompt = this.template(node.prompt ?? "");
-        const text = await this.exec.runAgent(prompt, node.agentRef);
-        const verdict = parseVerdict(text);
-        this.log(
-          node,
-          verdict
-            ? `${node.agentRef ?? "agent"} -> VERDICT: ${verdict}`
-            : `${node.agentRef ?? "agent"} replied`,
-        );
-        return { text, verdict };
-      }
+      case "agent":
+        return await this.executeAgent(node);
       case "action":
         return this.executeAction(node);
       case "decision":
@@ -236,6 +226,46 @@ export class FlowRun {
         // A group is a visual container with no edges; it is never traversed.
         return {};
     }
+  }
+
+  /**
+   * Run an agent node. With a `verdicts` constraint the allowed set is
+   * appended to the prompt, the parsed verdict is validated, one corrective
+   * retry is attempted, and a still-invalid verdict fails the run — a flow
+   * must never branch on a malformed verdict.
+   */
+  private async executeAgent(node: FlowNode): Promise<Outcome> {
+    const agentName = node.agentRef ?? "agent";
+    const basePrompt = this.template(node.prompt ?? "");
+    const allowed = (node.verdicts ?? [])
+      .map((v) => v.trim().toLowerCase())
+      .filter(Boolean);
+    const instruction = allowed.length
+      ? `\n\nEnd your reply with a line "VERDICT: <verdict>" where <verdict> is one of: ${allowed.join(" | ")}.`
+      : "";
+    let text = await this.exec.runAgent(basePrompt + instruction, node.agentRef);
+    let verdict = parseVerdict(text);
+    if (allowed.length && !allowed.includes(verdict)) {
+      this.log(node, `${agentName} -> invalid verdict, retrying`);
+      const retryPrompt =
+        basePrompt +
+        instruction +
+        `\n\nYour previous reply did not include a valid VERDICT line. Reply again, ending with exactly one VERDICT line.`;
+      text = await this.exec.runAgent(retryPrompt, node.agentRef);
+      verdict = parseVerdict(text);
+      if (!allowed.includes(verdict)) {
+        throw new Error(
+          `agent did not return a valid verdict (allowed: ${allowed.join(", ")})`,
+        );
+      }
+    }
+    this.log(
+      node,
+      verdict
+        ? `${agentName} -> VERDICT: ${verdict}`
+        : `${agentName} replied`,
+    );
+    return { text, verdict };
   }
 
   private async executeAction(node: FlowNode): Promise<Outcome> {

@@ -50,6 +50,10 @@ pub struct FlowNode {
     pub agent_ref: Option<String>,
     #[serde(default)]
     pub prompt: Option<String>,
+    /// `agent`: allowed verdict labels; parsed verdicts are validated with
+    /// one corrective retry, and fail the run when still invalid.
+    #[serde(default)]
+    pub verdicts: Option<Vec<String>>,
     #[serde(default)]
     pub op: Option<String>,
     #[serde(default)]

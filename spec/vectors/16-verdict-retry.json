@@ -1,0 +1,35 @@
+{
+  "name": "constrained verdicts: invalid first reply triggers one corrective retry",
+  "description": "A reply without a valid VERDICT line is retried once with the corrective instruction appended (both prompts asserted). The retry's valid verdict proceeds; the agent node appears twice in the trace (retry log + final log).",
+  "flow": {
+    "id": "verdict-retry",
+    "title": "Verdict retry",
+    "nodes": [
+      { "id": "n-door", "kind": "channel", "label": "Door", "channelId": "ch-door", "position": { "x": 0, "y": 0 } },
+      { "id": "n-agent", "kind": "agent", "label": "Assess", "agentRef": "assessor", "prompt": "Assess {{proof}}", "verdicts": ["sufficient", "ambiguous"], "position": { "x": 200, "y": 0 } },
+      { "id": "n-out", "kind": "action", "op": "log", "label": "Done", "message": "ok", "position": { "x": 400, "y": 0 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n-door", "to": "n-agent" },
+      { "id": "e2", "from": "n-agent", "to": "n-out", "set": [ { "var": "addr_verdict", "expr": "outcome.verdict" } ] }
+    ]
+  },
+  "entryNodeId": "n-door",
+  "payload": { "proof": "lease" },
+  "agent": [
+    {
+      "prompt": "Assess lease\n\nEnd your reply with a line \"VERDICT: <verdict>\" where <verdict> is one of: sufficient | ambiguous.",
+      "text": "I think it is probably fine."
+    },
+    {
+      "prompt": "Assess lease\n\nEnd your reply with a line \"VERDICT: <verdict>\" where <verdict> is one of: sufficient | ambiguous.\n\nYour previous reply did not include a valid VERDICT line. Reply again, ending with exactly one VERDICT line.",
+      "text": "Apologies.\nVERDICT: ambiguous"
+    }
+  ],
+  "expect": {
+    "status": "done",
+    "vars": { "proof": "lease", "addr_verdict": "ambiguous" },
+    "result": "Apologies.\nVERDICT: ambiguous",
+    "visited": ["n-door", "n-agent", "n-agent", "n-out", "n-out"]
+  }
+}

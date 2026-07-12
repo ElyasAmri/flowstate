@@ -437,3 +437,79 @@ async fn concurrent_submits_all_land() {
 
     cleanup(&db);
 }
+
+#[tokio::test]
+async fn replay_reproduces_a_run_and_catches_tampering() {
+    let db = temp_db();
+    let core = Arc::new(Core::open(&db, registry(), None).unwrap());
+    let api = app(core);
+    call(&api, "PUT", "/api/channels/ch-app", Some(ui_channel("ch-app", "App"))).await;
+    call(&api, "PUT", "/api/channels/ch-desk", Some(ui_channel("ch-desk", "Desk"))).await;
+    call(&api, "PUT", "/api/flows/gate", Some(gate_flow())).await;
+
+    // A full lifecycle: submit, approve at the gate.
+    let (_, case) = call(
+        &api,
+        "POST",
+        "/api/flows/gate/doors/n-door/submit",
+        Some(json!({ "payload": { "applicant": "Ahmad", "proof": "P.O. Box lease" } })),
+    )
+    .await;
+    let task_id = case["pendingTask"]["id"].as_str().unwrap().to_string();
+    let run_id = case["runId"].as_str().unwrap().to_string();
+    call(
+        &api,
+        "POST",
+        &format!("/api/tasks/{task_id}/resolve"),
+        Some(json!({ "decision": "approve", "by": "reviewer-1" })),
+    )
+    .await;
+
+    // Replay reproduces the recorded run exactly.
+    let (s, replay) = call(&api, "GET", &format!("/api/runs/{run_id}/replay"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(replay["matches"], true, "divergence: {}", replay["divergence"]);
+    assert!(replay["recordedSteps"].as_u64().unwrap() > 0);
+    assert_eq!(replay["recordedSteps"], replay["replayedSteps"]);
+
+    // Editing the flow AFTER the run must not affect replay: the audit trail
+    // pinned the definition as-run. Swap the gate guard so the current
+    // definition would route approve -> reject.
+    let mut edited = gate_flow();
+    edited["edges"][2]["guard"] = json!("outcome.verdict == \"reject\"");
+    let (s, _) = call(&api, "PUT", "/api/flows/gate", Some(edited)).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, replay) = call(&api, "GET", &format!("/api/runs/{run_id}/replay"), None).await;
+    assert_eq!(replay["matches"], true, "replay must use the pinned flow");
+
+    // Tamper with the recorded agent reply (semantic tampering, not just a
+    // broken hash): replay re-derives the verdict from the tampered reply and
+    // reports the divergence.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let detail: String = conn
+            .query_row(
+                "SELECT detail FROM run_events WHERE run_id = ?1 AND kind = 'step'
+                 AND detail LIKE '%\"agent\"%'",
+                [&run_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let tampered = detail.replace("VERDICT: ambiguous", "VERDICT: sufficient");
+        assert_ne!(detail, tampered, "tamper target must exist");
+        conn.execute(
+            "UPDATE run_events SET detail = ?1 WHERE run_id = ?2 AND kind = 'step'
+             AND detail LIKE '%\"agent\"%'",
+            rusqlite::params![tampered, run_id],
+        )
+        .unwrap();
+    }
+    let (_, replay) = call(&api, "GET", &format!("/api/runs/{run_id}/replay"), None).await;
+    assert_eq!(replay["matches"], false, "tampered recording must diverge");
+    assert!(replay["divergence"].is_string());
+    // And the hash chain independently flags the rewrite.
+    let (_, audit) = call(&api, "GET", &format!("/api/runs/{run_id}/audit"), None).await;
+    assert_eq!(audit["chainValid"], false);
+
+    cleanup(&db);
+}

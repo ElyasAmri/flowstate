@@ -92,6 +92,13 @@ export interface FlowNode {
   agentRef?: string;
   /** `agent`: the instruction sent to the agent for this step. */
   prompt?: string;
+  /**
+   * `agent`: the allowed verdict labels (lowercase). When set, the runtime
+   * appends the allowed set to the prompt, validates the parsed verdict,
+   * retries once with a corrective instruction, and fails the run rather
+   * than branch on a malformed verdict.
+   */
+  verdicts?: string[];
   /** `action`: which deterministic operation this node performs. */
   op?: ActionOp;
   /** `action`/`op === "shell"`: the command to run. */

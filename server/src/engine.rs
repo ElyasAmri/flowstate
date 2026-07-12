@@ -341,22 +341,7 @@ impl FlowRun {
         node: &FlowNode,
     ) -> Result<Option<Outcome>, String> {
         match node.kind.as_str() {
-            "agent" => {
-                let prompt = self.template(node.prompt.as_deref().unwrap_or(""));
-                let text = exec.run_agent(&prompt, node.agent_ref.as_deref())?;
-                let verdict = parse_verdict(&text);
-                let agent_name = node.agent_ref.as_deref().unwrap_or("agent");
-                let detail = if verdict.is_empty() {
-                    format!("{agent_name} replied")
-                } else {
-                    format!("{agent_name} -> VERDICT: {verdict}")
-                };
-                self.log(node, &detail);
-                let mut o = Outcome::new();
-                o.insert("text".to_string(), Value::Str(text));
-                o.insert("verdict".to_string(), Value::Str(verdict));
-                Ok(Some(o))
-            }
+            "agent" => self.execute_agent(exec, node).map(Some),
             "action" => self.execute_action(exec, node).map(Some),
             "decision" => {
                 self.log(node, "decision (branch on data)");
@@ -378,6 +363,64 @@ impl FlowRun {
             // behave the same (the TS switch falls through to no outcome).
             _ => Ok(Some(Outcome::new())),
         }
+    }
+
+    /// Run an agent node. With a `verdicts` constraint the allowed set is
+    /// appended to the prompt, the parsed verdict is validated, one
+    /// corrective retry is attempted, and a still-invalid verdict fails the
+    /// run — a flow must never branch on a malformed verdict.
+    fn execute_agent<E: Effects>(
+        &mut self,
+        exec: &mut E,
+        node: &FlowNode,
+    ) -> Result<Outcome, String> {
+        let agent_name = node.agent_ref.as_deref().unwrap_or("agent").to_string();
+        let base_prompt = self.template(node.prompt.as_deref().unwrap_or(""));
+        let allowed: Vec<String> = node
+            .verdicts
+            .clone()
+            .unwrap_or_default()
+            .iter()
+            .map(|v| v.trim().to_lowercase())
+            .filter(|v| !v.is_empty())
+            .collect();
+        let instruction = if allowed.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\nEnd your reply with a line \"VERDICT: <verdict>\" where <verdict> is one of: {}.",
+                allowed.join(" | ")
+            )
+        };
+        let mut text =
+            exec.run_agent(&format!("{base_prompt}{instruction}"), node.agent_ref.as_deref())?;
+        let mut verdict = parse_verdict(&text);
+        if !allowed.is_empty() && !allowed.contains(&verdict) {
+            self.log(node, &format!("{agent_name} -> invalid verdict, retrying"));
+            let retry_prompt = format!(
+                "{base_prompt}{instruction}\n\nYour previous reply did not include a valid \
+                 VERDICT line. Reply again, ending with exactly one VERDICT line."
+            );
+            text = exec.run_agent(&retry_prompt, node.agent_ref.as_deref())?;
+            verdict = parse_verdict(&text);
+            if !allowed.contains(&verdict) {
+                // "Error: " prefix matches the TS engine's stringified throw.
+                return Err(format!(
+                    "Error: agent did not return a valid verdict (allowed: {})",
+                    allowed.join(", ")
+                ));
+            }
+        }
+        let detail = if verdict.is_empty() {
+            format!("{agent_name} replied")
+        } else {
+            format!("{agent_name} -> VERDICT: {verdict}")
+        };
+        self.log(node, &detail);
+        let mut o = Outcome::new();
+        o.insert("text".to_string(), Value::Str(text));
+        o.insert("verdict".to_string(), Value::Str(verdict));
+        Ok(o)
     }
 
     fn execute_action<E: Effects>(

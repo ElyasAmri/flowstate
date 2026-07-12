@@ -143,7 +143,21 @@ from the studio, not something the server consumes.
    output + the uncertainty escalation hook (from M2/M3 scope); Postgres and
    the SKIP LOCKED job queue; hash-chain verification endpoint exists — add
    replay tooling; docker-compose (server + Postgres + optional vLLM).
-   *Exit: the full acceptance test, scripted in CI.*
+   *Exit: the full acceptance test, scripted in CI.* ✅ Delivered:
+   **structured verdicts** (`verdicts` on agent nodes: allowed set appended
+   to the prompt, parsed verdict validated, one corrective retry, fail-closed
+   — protocol pinned by three vectors on both engines); **replay tooling**
+   (`GET /api/runs/{id}/replay` re-executes a run from nothing but its audit
+   trail — the flow definition is pinned into `case_submitted`, so replay is
+   immune to later edits and catches semantic tampering the hash chain also
+   flags); the acceptance tests run in CI via `cargo test`.
+
+   Still deferred, with reasons: **Postgres + SKIP LOCKED queue** (no
+   Postgres/Docker on the dev machine; the store seam is ready, and the need
+   arrives with multi-process workers), **uncertainty escalation hook**
+   (logprobs quality must be validated against a live model — slots into the
+   Phase-3 pilot integration), **docker-compose packaging** (Phase 3's
+   deployment story; unverifiable locally today).
 
 ## Non-goals (Phase 1)
 

@@ -1,0 +1,31 @@
+{
+  "name": "constrained verdicts: instruction appended, valid verdict accepted",
+  "description": "An agent node with a verdicts constraint sends the templated prompt plus the exact allowed-set instruction (asserted), and a reply whose VERDICT is in the set passes through unchanged.",
+  "flow": {
+    "id": "verdict-allowed",
+    "title": "Verdict allowed",
+    "nodes": [
+      { "id": "n-door", "kind": "channel", "label": "Door", "channelId": "ch-door", "position": { "x": 0, "y": 0 } },
+      { "id": "n-agent", "kind": "agent", "label": "Assess", "agentRef": "assessor", "prompt": "Assess {{proof}}", "verdicts": ["sufficient", "ambiguous"], "position": { "x": 200, "y": 0 } },
+      { "id": "n-out", "kind": "action", "op": "log", "label": "Done", "message": "ok", "position": { "x": 400, "y": 0 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n-door", "to": "n-agent" },
+      { "id": "e2", "from": "n-agent", "to": "n-out", "set": [ { "var": "addr_verdict", "expr": "outcome.verdict" } ] }
+    ]
+  },
+  "entryNodeId": "n-door",
+  "payload": { "proof": "utility bill" },
+  "agent": [
+    {
+      "prompt": "Assess utility bill\n\nEnd your reply with a line \"VERDICT: <verdict>\" where <verdict> is one of: sufficient | ambiguous.",
+      "text": "Looks fine.\nVERDICT: Sufficient"
+    }
+  ],
+  "expect": {
+    "status": "done",
+    "vars": { "proof": "utility bill", "addr_verdict": "sufficient" },
+    "result": "Looks fine.\nVERDICT: Sufficient",
+    "visited": ["n-door", "n-agent", "n-out", "n-out"]
+  }
+}

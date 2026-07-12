@@ -28,6 +28,7 @@ pub fn app(core: Arc<Core>) -> Router {
         .route("/api/tasks/{id}/claim", post(claim))
         .route("/api/tasks/{id}/resolve", post(resolve))
         .route("/api/runs/{id}/audit", get(audit))
+        .route("/api/runs/{id}/replay", get(replay))
         .layer(middleware::from_fn_with_state(core.clone(), auth))
         // Added after the auth layer: liveness stays unauthenticated.
         .route("/healthz", get(|| async { "ok" }))
@@ -208,4 +209,11 @@ async fn audit(
     Path(id): Path<String>,
 ) -> Result<Json<crate::executor::AuditView>, CoreError> {
     blocking(move || core.audit(&id)).await.map(Json)
+}
+
+async fn replay(
+    State(core): State<Arc<Core>>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::executor::ReplayView>, CoreError> {
+    blocking(move || core.replay(&id)).await.map(Json)
 }

@@ -161,6 +161,21 @@
             oninput={(e) => editor.updateNode(node.id, { prompt: e.currentTarget.value })}
           ></textarea>
         </label>
+        <label class="block space-y-1 text-sm">
+          <span class="text-zinc-500">Allowed verdicts (comma-separated, optional)</span>
+          <input
+            placeholder="sufficient, ambiguous"
+            class="w-full rounded-md border border-black/10 bg-transparent px-2 py-1.5 font-mono text-xs dark:border-white/10"
+            value={(node.verdicts ?? []).join(", ")}
+            oninput={(e) => {
+              const list = e.currentTarget.value
+                .split(",")
+                .map((s) => s.trim().toLowerCase())
+                .filter(Boolean);
+              editor.updateNode(node.id, { verdicts: list.length ? list : undefined });
+            }}
+          />
+        </label>
       {/if}
 
       <!-- timer: how long the run parks at this node -->

@@ -268,11 +268,15 @@ impl Core {
                 seq: 0,
                 prev: String::new(),
             };
+            // The full definition is pinned into the trail: the audit log is
+            // self-contained, and replay uses the flow as it ran, immune to
+            // edits made afterwards. (Nested flows and channels are not yet
+            // pinned — that lands with flow versioning in Phase 2.)
             writer.append(
                 &tx,
                 "case_submitted",
                 Some(door_id),
-                serde_json::json!({ "payload": payload, "flowId": flow_id }),
+                serde_json::json!({ "payload": payload, "flowId": flow_id, "flow": flow }),
             )?;
             persist_segment(&tx, &mut writer, &case_id, &engine, effects.calls)?;
             save_snapshot(&tx, &run_id, &case_id, &engine, writer.seq)?;
@@ -552,6 +556,184 @@ impl Core {
             run_id: run_id.to_string(),
             chain_valid,
             events,
+        })
+    }
+}
+
+// --- replay ---------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayView {
+    pub run_id: String,
+    /// True when re-executing the pinned flow with the recorded effects
+    /// reproduces the recorded steps, final variables, status, and result.
+    pub matches: bool,
+    /// Human-readable description of the first divergence, when any.
+    pub divergence: Option<String>,
+    pub recorded_steps: usize,
+    pub replayed_steps: usize,
+}
+
+/// Effects scripted from the audit trail: each agent call must match the
+/// recorded prompt and returns the recorded reply. Prompt mismatches are
+/// collected (not fatal) so the replay can continue and report precisely.
+struct ReplayEffects {
+    agent: std::collections::VecDeque<(String, String)>,
+    mismatches: Vec<String>,
+}
+
+impl crate::engine::Effects for ReplayEffects {
+    fn run_shell(&mut self, _command: &str) -> Result<(i64, String), String> {
+        // Parity with live runs: the service refuses shell actions, so a
+        // recorded run can only contain refused shell steps.
+        Err("shell actions are not available in the runtime service; \
+             they are replaced by typed connectors (ROADMAP Phase 3)"
+            .to_string())
+    }
+
+    fn run_agent(&mut self, prompt: &str, _agent_ref: Option<&str>) -> Result<String, String> {
+        let Some((recorded_prompt, reply)) = self.agent.pop_front() else {
+            self.mismatches
+                .push(format!("agent call not in the recording: {prompt:?}"));
+            return Err("replay: unrecorded agent call".to_string());
+        };
+        if prompt != recorded_prompt {
+            self.mismatches.push(format!(
+                "agent prompt diverged: recorded {recorded_prompt:?}, replayed {prompt:?}"
+            ));
+        }
+        Ok(reply)
+    }
+}
+
+impl Core {
+    /// Re-execute a run from nothing but its audit trail: the pinned flow
+    /// definition, the submitted payload, the recorded agent replies, gate
+    /// decisions, and timer fires. Reports whether the engine reproduces the
+    /// recorded steps and final state. (Channels/nested flows are resolved
+    /// from the current registry until flow versioning pins them — Phase 2.)
+    pub fn replay(&self, run_id: &str) -> CoreResult<ReplayView> {
+        let run = store::get_run(&self.lock(), run_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("run {run_id:?} not found")))?;
+        let events = store::list_events(&self.lock(), run_id)?;
+        let first = events
+            .first()
+            .filter(|e| e.kind == "case_submitted")
+            .ok_or_else(|| CoreError::BadRequest("run has no case_submitted event".into()))?;
+        let submitted: serde_json::Value = serde_json::from_str(&first.detail)?;
+        let flow: FlowDefinition = serde_json::from_value(submitted["flow"].clone())
+            .map_err(|_| {
+                CoreError::BadRequest(
+                    "run predates pinned flow definitions and cannot be replayed".into(),
+                )
+            })?;
+        let payload: BTreeMap<String, Value> =
+            serde_json::from_value(submitted["payload"].clone())?;
+        let entry_id = first
+            .node_id
+            .clone()
+            .ok_or_else(|| CoreError::Internal("case_submitted has no door".into()))?;
+
+        // Script the recorded world: agent calls, decisions, timer fires,
+        // and the step sequence to reproduce.
+        let mut agent = std::collections::VecDeque::new();
+        let mut decisions = std::collections::VecDeque::new();
+        let mut timer_fires = 0u32;
+        let mut recorded: Vec<(String, String)> = Vec::new();
+        for e in &events {
+            let detail: serde_json::Value =
+                serde_json::from_str(&e.detail).unwrap_or(serde_json::Value::Null);
+            match e.kind.as_str() {
+                "step" => {
+                    recorded.push((
+                        e.node_id.clone().unwrap_or_default(),
+                        detail["detail"].as_str().unwrap_or_default().to_string(),
+                    ));
+                    if let Some(call) = detail.get("agent").filter(|a| a.is_object()) {
+                        agent.push_back((
+                            call["prompt"].as_str().unwrap_or_default().to_string(),
+                            call["reply"].as_str().unwrap_or_default().to_string(),
+                        ));
+                    }
+                }
+                "gate_resolved" => decisions
+                    .push_back(detail["decision"].as_str().unwrap_or_default().to_string()),
+                "timer_fired" => timer_fires += 1,
+                _ => {}
+            }
+        }
+
+        // Re-execute.
+        let ctx = self.run_context()?;
+        let mut effects = ReplayEffects {
+            agent,
+            mismatches: Vec::new(),
+        };
+        let mut engine = FlowRun::new(flow);
+        engine.start(&mut effects, Some(&ctx), &entry_id, &payload);
+        loop {
+            if engine.status == RunStatus::Awaiting && !decisions.is_empty() {
+                let d = decisions.pop_front().unwrap();
+                engine.resolve(&mut effects, Some(&ctx), &d);
+            } else if engine.status == RunStatus::Waiting && timer_fires > 0 {
+                timer_fires -= 1;
+                engine.resume_timer(&mut effects, Some(&ctx));
+            } else {
+                break;
+            }
+        }
+
+        // Compare the replayed world against the recorded one.
+        let replayed: Vec<(String, String)> = engine
+            .trace
+            .iter()
+            .map(|t| (t.node_id.clone(), t.detail.clone()))
+            .collect();
+        let mut divergence = effects.mismatches.first().cloned();
+        if divergence.is_none() {
+            for (i, r) in recorded.iter().enumerate() {
+                match replayed.get(i) {
+                    Some(p) if p == r => {}
+                    other => {
+                        divergence = Some(format!(
+                            "step {i}: recorded {r:?}, replayed {other:?}"
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+        if divergence.is_none() && replayed.len() != recorded.len() {
+            divergence = Some(format!(
+                "step count: recorded {}, replayed {}",
+                recorded.len(),
+                replayed.len()
+            ));
+        }
+        if divergence.is_none() && engine.status.as_str() != run.status {
+            divergence = Some(format!(
+                "status: recorded {:?}, replayed {:?}",
+                run.status,
+                engine.status.as_str()
+            ));
+        }
+        if divergence.is_none() {
+            let recorded_vars: BTreeMap<String, Value> = serde_json::from_str(&run.vars)?;
+            if engine.vars != recorded_vars {
+                divergence = Some("final variables diverged".to_string());
+            }
+        }
+        if divergence.is_none() && engine.result != run.result {
+            divergence = Some("citizen-facing result diverged".to_string());
+        }
+
+        Ok(ReplayView {
+            run_id: run_id.to_string(),
+            matches: divergence.is_none(),
+            divergence,
+            recorded_steps: recorded.len(),
+            replayed_steps: replayed.len(),
         })
     }
 }
