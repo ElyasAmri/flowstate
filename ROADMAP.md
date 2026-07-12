@@ -12,24 +12,22 @@ Phases 1–2; everything else follows.
 
 ---
 
-## Decisions to make before Phase 1
+## Decisions (locked 2026-07-12)
 
-These shape everything downstream; decide them deliberately, in writing.
+1. **Product shape: server runtime + web clients.** A headless runtime
+   service with a web bureaucrat inbox and citizen page; the existing Tauri
+   app remains the policy-maker studio, pointed at the server API instead of
+   local files.
+2. **Maestro: the new runtime subsumes it.** The Phase-1 service is the one
+   execution path (porting the in-app interpreter's semantics). The YAML
+   compile stays as an export/debug artifact only. Maestro remains dev
+   tooling (the vendored, debug-only `/ext` bridge), not a product
+   dependency.
+3. **Tenancy: single-tenant per deployment.** One installation per
+   department/ministry (docker-compose, optionally air-gapped with
+   self-hosted Fanar). Multi-tenancy revisited after the pilot.
 
-1. **Product shape.** Proposed: a server-side runtime + web clients (citizen
-   surface, bureaucrat inbox), with the existing Tauri app becoming the
-   policy-maker studio. Alternative: move the studio to the web too — everything
-   in `app/src/lib/flow/` is plain Svelte; only file persistence and the two
-   native commands are Tauri-specific, and those move server-side regardless.
-2. **The maestro question.** The compiled-YAML "production path" targets an
-   external harness that has no headless mode and lives in a sibling checkout.
-   Either maestro becomes the real runtime (then it needs a headless mode and a
-   public home), or the new Phase-1 server subsumes it and the YAML compile
-   target is dropped/kept only as an export. Don't carry both execution paths
-   into the product.
-3. **Tenancy model.** One deployment per department (simpler, matches
-   on-prem/air-gapped government reality) vs. multi-tenant SaaS. Proposal:
-   single-tenant per deployment for the pilot; revisit after.
+Design for the Phase-1 runtime: `docs/phase1-runtime-design.md`.
 
 ---
 

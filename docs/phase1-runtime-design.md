@@ -1,0 +1,141 @@
+# Phase 1: the Flowstate runtime service — design
+
+Companion to `ROADMAP.md` (Phase 1) and its locked decisions: server runtime +
+web clients, the new runtime subsumes maestro, single-tenant per deployment.
+
+## Goal
+
+Flows execute headlessly, durably, and concurrently on a server. The desktop
+app keeps its in-app interpreter for authoring-time simulation; the server is
+the only production execution path.
+
+**Acceptance test (the whole phase in one scenario):** submit a
+residence-certificate case via the HTTP API → validation action → live agent
+verdict → human gate suspends the run → **the server restarts** → the task is
+still pending → resolve it via the API → the run resumes and issues the
+outcome → the full audit trail is retrievable and replayable.
+
+## Architecture
+
+One Rust service (`server/` crate at the repo root, independent of the Tauri
+build) + Postgres:
+
+- **HTTP API** (axum): submissions, case status, human tasks, flow/channel
+  CRUD, audit reads.
+- **Engine**: the interpreter core, a port of `app/src/lib/flow/run/run.svelte.ts`
+  semantics (guarded-first edge ordering, single unconditional fall-through,
+  `{{var}}` templating, `VERDICT:` parsing until agent contract v2 lands,
+  1000-step guard, nested flows).
+- **Worker pool**: claims due work from a Postgres job queue
+  (`FOR UPDATE SKIP LOCKED`); every effect (agent call, connector) runs as a
+  job with timeout, retry + backoff, and an idempotency key.
+- **Timer scheduler**: wakes runs whose `timers.due_at` has passed.
+- **Audit writer**: every state transition appends an event; nothing mutates
+  history.
+
+### Keeping two interpreters honest
+
+The TS interpreter stays (studio simulation). To stop semantic drift, both
+engines must pass the same **golden test vectors**: JSON files under
+`spec/vectors/` (flow definition + submitted payload + scripted effect results
+→ expected trace, variables, and outcome). Vitest runs them against the TS
+interpreter; `cargo test` runs them against the Rust engine. A new vector is
+required for every semantics change.
+
+## Execution model
+
+- **Case**: one submission through a door. Carries a public reference number,
+  the payload, and a pointer to the flow *version* it runs under (pinned at
+  submission; published flows are immutable).
+- **Run**: the execution of a case (child runs for nested flows, with
+  `parent_run_id`; a suspended child suspends the parent — fixes the
+  interpreter's throw-on-nested-gate limitation; the demo depth-8 cap is
+  replaced by a config limit).
+- **Run states**: `running` → `awaiting_human` | `awaiting_timer` | `done` |
+  `failed`. State is a projection of the event log; the `runs` row caches it.
+- **Timer/wait node** (new node kind, Phase-1 schema work): relative
+  (`wait: 60d`) or until-expression; compiles to a `timers` row, engine parks
+  the run. Schema + validator + both interpreters + a vector.
+- **Human gate**: durable `human_tasks` row (open → claimed → resolved), not
+  an in-memory promise. Resolution is an API call; the engine resumes from
+  the event log.
+
+## Data model (Postgres)
+
+| Table | Key columns |
+| --- | --- |
+| `flows` | `id`, `version`, `status` (draft/published), `definition` jsonb, timestamps |
+| `channels` | `id`, `version`, `definition` jsonb |
+| `cases` | `id`, `reference_no` (public), `flow_id`+`flow_version`, `payload` jsonb, `status` |
+| `runs` | `id`, `case_id`, `parent_run_id?`, `status`, `current_node`, `vars` jsonb |
+| `run_events` | `run_id`, `seq`, `kind`, `node_id`, `detail` jsonb, `hash`, `prev_hash` |
+| `human_tasks` | `id`, `run_id`, `node_id`, `status`, `assignee?`, `prompt`, `decision?`, `resolved_by?`, `resolved_at?` |
+| `timers` | `run_id`, `node_id`, `due_at`, `fired` |
+| `jobs` | `id`, `run_id`, `kind`, `payload` jsonb, `attempts`, `run_after`, `idempotency_key` |
+
+**Audit is a feature, not a log.** `run_events` is append-only and
+hash-chained (`hash = H(prev_hash ‖ canonical(event))`). Agent events record
+the backend name, model id, exact prompt, raw reply, and parsed verdict.
+Replay = re-walk the chain. This is the product's "auditable, replayable,
+appealable" claim, implemented.
+
+## Agent contract v2
+
+- `agentRef` on the node selects a backend from the server's backend registry
+  (same shape as `.maestro/backends.json`) — no more hardcoded `fanar`.
+- Structured output: request a constrained label set (JSON schema where the
+  backend supports it; otherwise parse + one retry on malformed output).
+  Replaces the bare `VERDICT:` regex.
+- Per-call timeout and bounded retries; budget for `<think>` preambles
+  (Fanar-2 lesson: parse after `</think>`, don't clip input).
+- Escalation hook: a node-level option to route to the human gate on model
+  uncertainty (logprobs where available; ensemble disagreement later), not
+  only when the model volunteers "ambiguous".
+
+## API v0
+
+Single static bearer token for Phase 1 (real auth/RBAC is Phase 2).
+
+```
+POST /api/flows/{flowId}/doors/{doorId}/submit   → { caseId, referenceNo }
+GET  /api/cases/{referenceNo}                    → status, outcome, public trace
+GET  /api/tasks?status=open                      → pending human tasks
+POST /api/tasks/{id}/claim                       → assign to caller
+POST /api/tasks/{id}/resolve { decision, note }  → resume the run
+GET  /api/runs/{id}/audit                        → full hash-chained trail
+CRUD /api/flows, /api/channels                   → studio persistence (draft/publish)
+```
+
+The Tauri studio switches from local `.flowstate/` files to these endpoints in
+Phase 2; the compiled maestro YAML remains available as an export artifact
+from the studio, not something the server consumes.
+
+## Milestones
+
+1. **M1 — deterministic spine.** Schema + engine walking action/decision/
+   channel nodes headless (effects stubbed), golden vectors green on both
+   interpreters. *Exit: a vector-driven flow runs via `curl`.*
+2. **M2 — durable gates + agent v2.** Human tasks survive restart; agent
+   calls through the backend registry with structured output and timeouts.
+   *Exit: the acceptance scenario minus timers.*
+3. **M3 — timers + concurrency.** Timer node end-to-end; N concurrent runs;
+   retry/backoff proven by fault injection. *Exit: kill -9 mid-run loses
+   nothing.*
+4. **M4 — audit + API polish.** Hash-chain verification endpoint, replay
+   tooling, docker-compose (server + Postgres + optional vLLM). *Exit: the
+   full acceptance test, scripted in CI.*
+
+## Non-goals (Phase 1)
+
+Web inbox/citizen UIs, login/RBAC, i18n/RTL, real connectors (notify/registry
+stay log-stubs), document upload, flow migration of in-flight cases,
+multi-tenancy, mining/analytics. These are Phases 2–4.
+
+## Open questions
+
+- Reference-number scheme (public, unguessable, per-department prefix?).
+- Postgres vs SQLite for the smallest air-gapped installs (design targets
+  Postgres; SQLite would forfeit `SKIP LOCKED` concurrency — revisit only if
+  a pilot demands zero-dependency install).
+- Where the guard/expression grammar spec lives so the TS and Rust
+  implementations cite one document (`docs/channel-model.md` sibling?).
