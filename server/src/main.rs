@@ -30,7 +30,10 @@ async fn main() {
     };
     let api_token = std::env::var("FLOWSTATE_API_TOKEN").ok();
     if api_token.is_none() {
-        eprintln!("warning: FLOWSTATE_API_TOKEN unset; the API is unauthenticated (dev only)");
+        eprintln!(
+            "note: FLOWSTATE_API_TOKEN unset; staff auth is by user account \
+             (the API is only open while no accounts exist)"
+        );
     }
 
     let mut core = Core::open(&db, backends, api_token)

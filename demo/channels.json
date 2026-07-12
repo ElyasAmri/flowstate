@@ -1,0 +1,44 @@
+[
+  {
+    "id": "ch-app",
+    "title": "بوابة المواطن",
+    "direction": "both",
+    "binding": { "kind": "ui" },
+    "accepts": [],
+    "returns": [
+      {
+        "name": "submit_application",
+        "fields": [
+          { "name": "applicant_name", "type": "string", "description": "اسم مقدم الطلب" },
+          { "name": "national_id", "type": "string", "description": "الرقم الوطني" },
+          { "name": "proof", "type": "string", "description": "وصف إثبات السكن", "default": "عقد إيجار يذكر صندوق بريد، تاريخ الإصدار غير واضح" },
+          { "name": "document", "type": "file", "description": "صورة إثبات السكن (عقد الإيجار)" }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "ch-desk",
+    "title": "مكتب الموظف",
+    "direction": "both",
+    "binding": { "kind": "ui" },
+    "accepts": [],
+    "returns": []
+  },
+  {
+    "id": "ch-noc",
+    "title": "بوابة المواطن — شهادة عدم ممانعة",
+    "direction": "both",
+    "binding": { "kind": "ui" },
+    "accepts": [],
+    "returns": [
+      {
+        "name": "request_noc",
+        "fields": [
+          { "name": "applicant_name", "type": "string", "description": "اسم مقدم الطلب" },
+          { "name": "national_id", "type": "string", "description": "الرقم الوطني" }
+        ]
+      }
+    ]
+  }
+]

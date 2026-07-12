@@ -1,0 +1,20 @@
+{
+  "id": "noc-certificate",
+  "title": "شهادة عدم ممانعة",
+  "description": "تصدر آلياً بعد مهلة نظامية (٣٠ ثانية في العرض بدلاً من المدة النظامية).",
+  "nodes": [
+    { "id": "n-door", "kind": "channel", "label": "استلام الطلب", "channelId": "ch-noc",
+      "description": "اطلب شهادة عدم ممانعة؛ تصدر آلياً بعد انقضاء المهلة النظامية.",
+      "position": { "x": 0, "y": 0 } },
+    { "id": "n-wait", "kind": "timer", "label": "المهلة النظامية", "waitSeconds": 30,
+      "position": { "x": 220, "y": 0 } },
+    { "id": "n-issue", "kind": "action", "op": "log", "label": "إصدار الشهادة", "message": "issued",
+      "position": { "x": 440, "y": 0 } }
+  ],
+  "edges": [
+    { "id": "e1", "from": "n-door", "to": "n-wait" },
+    { "id": "e2", "from": "n-wait", "to": "n-issue",
+      "set": [ { "var": "outcome", "expr": "'issued'" },
+               { "var": "citizen_message", "expr": "'انقضت المهلة النظامية دون ممانعة، وتم إصدار شهادتك آلياً.'" } ] }
+  ]
+}

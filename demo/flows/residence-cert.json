@@ -1,0 +1,37 @@
+{
+  "id": "residence-cert",
+  "title": "شهادة سكن",
+  "description": "إصدار شهادة سكن: تقييم آلي للإثبات، والحالات غير الواضحة تُعرض على موظف.",
+  "nodes": [
+    { "id": "n-door", "kind": "channel", "label": "استلام الطلب", "channelId": "ch-app",
+      "description": "قدّم بياناتك وإثبات السكن لإصدار شهادة سكن.", "position": { "x": 0, "y": 0 } },
+    { "id": "n-agent", "kind": "agent", "label": "تقييم الإثبات", "agentRef": "assessor",
+      "prompt": "اقرأ إثبات السكن التالي وقيّم كفايته: {{proof}}",
+      "verdicts": ["sufficient", "ambiguous"], "position": { "x": 220, "y": 0 } },
+    { "id": "n-check", "kind": "decision", "label": "هل الإثبات كافٍ؟", "position": { "x": 440, "y": 0 } },
+    { "id": "n-gate", "kind": "channel", "label": "مراجعة الموظف", "channelId": "ch-desk",
+      "description": "راجع إثبات السكن المقدم من {{applicant_name}} (الرقم الوطني {{national_id}})",
+      "position": { "x": 660, "y": 80 } },
+    { "id": "n-issue", "kind": "action", "op": "log", "label": "إصدار الشهادة", "message": "issued",
+      "position": { "x": 880, "y": -40 } },
+    { "id": "n-reject", "kind": "action", "op": "log", "label": "رفض الطلب", "message": "rejected",
+      "position": { "x": 880, "y": 160 } }
+  ],
+  "edges": [
+    { "id": "e1", "from": "n-door", "to": "n-agent" },
+    { "id": "e2", "from": "n-agent", "to": "n-check",
+      "set": [ { "var": "addr_verdict", "expr": "outcome.verdict" } ] },
+    { "id": "e-clear", "from": "n-check", "to": "n-issue", "label": "كافٍ",
+      "guard": "addr_verdict == \"sufficient\"",
+      "set": [ { "var": "outcome", "expr": "'issued'" },
+               { "var": "citizen_message", "expr": "'تم إصدار شهادة السكن الخاصة بك آلياً. يمكنك استلامها من البوابة الإلكترونية.'" } ] },
+    { "id": "e-review", "from": "n-check", "to": "n-gate", "label": "غير واضح" },
+    { "id": "e-approve", "from": "n-gate", "to": "n-issue", "label": "موافقة",
+      "guard": "outcome.verdict == \"approve\"",
+      "set": [ { "var": "outcome", "expr": "'issued'" },
+               { "var": "citizen_message", "expr": "'تم إصدار شهادة السكن الخاصة بك بعد المراجعة. يمكنك استلامها من البوابة الإلكترونية.'" } ] },
+    { "id": "e-deny", "from": "n-gate", "to": "n-reject", "label": "رفض",
+      "set": [ { "var": "outcome", "expr": "'rejected'" },
+               { "var": "citizen_message", "expr": "'نأسف، لم يكتمل طلبك لعدم كفاية إثبات السكن. يمكنك التقدم مجدداً بإثبات أوضح.'" } ] }
+  ]
+}
