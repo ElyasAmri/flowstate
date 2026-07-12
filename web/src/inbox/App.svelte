@@ -5,16 +5,60 @@
     resolveTask,
     runAudit,
     caseByReference,
+    login as apiLogin,
+    logout as apiLogout,
+    me as apiMe,
+    ApiError,
     type TaskView,
     type AuditView,
     type CaseView,
+    type UserView,
   } from "../lib/api";
   import { t, lang, setLang } from "../lib/i18n.svelte";
 
-  let token = $state(localStorage.getItem("flowstate_token") ?? "");
-  let reviewer = $state(localStorage.getItem("flowstate_reviewer") ?? "");
+  let token = $state(localStorage.getItem("flowstate_session") ?? "");
+  let user = $state<UserView | null>(null);
+  let username = $state("");
+  let password = $state("");
   let connected = $state(false);
   let connectError = $state("");
+
+  // Restore a live session on load.
+  $effect(() => {
+    if (!token || connected) return;
+    void (async () => {
+      try {
+        const who = await apiMe(token);
+        user = who.user ?? null;
+        await refresh();
+        connected = true;
+      } catch {
+        token = "";
+        localStorage.removeItem("flowstate_session");
+      }
+    })();
+  });
+
+  function endSession() {
+    connected = false;
+    user = null;
+    selected = null;
+    token = "";
+    localStorage.removeItem("flowstate_session");
+  }
+
+  async function signOut() {
+    try {
+      await apiLogout(token);
+    } finally {
+      endSession();
+    }
+  }
+
+  /** A 401 mid-session (expiry, revocation) drops back to the login form. */
+  function onApiError(err: unknown) {
+    if (err instanceof ApiError && err.status === 401) endSession();
+  }
 
   let tasks = $state<TaskView[]>([]);
   let selected = $state<TaskView | null>(null);
@@ -37,10 +81,13 @@
     e.preventDefault();
     connectError = "";
     try {
+      const session = await apiLogin(username, password);
+      token = session.token;
+      user = session.user;
+      localStorage.setItem("flowstate_session", token);
       await refresh();
-      localStorage.setItem("flowstate_token", token);
-      localStorage.setItem("flowstate_reviewer", reviewer);
       connected = true;
+      password = "";
     } catch (err) {
       connectError = String(err);
     }
@@ -49,7 +96,7 @@
   // Poll the queue while connected and no case is open.
   $effect(() => {
     if (!connected || selected) return;
-    const id = setInterval(() => void refresh().catch(() => {}), 5000);
+    const id = setInterval(() => void refresh().catch(onApiError), 5000);
     return () => clearInterval(id);
   });
 
@@ -72,9 +119,10 @@
 
   async function claim(task: TaskView) {
     try {
-      await claimTask(task.id, reviewer || "reviewer", token);
+      await claimTask(task.id, token);
       await refresh();
     } catch (err) {
+      onApiError(err);
       connectError = String(err);
     }
   }
@@ -84,15 +132,10 @@
     deciding = true;
     decideError = "";
     try {
-      decidedCase = await resolveTask(
-        selected.id,
-        decision,
-        reviewer || "reviewer",
-        note,
-        token,
-      );
+      decidedCase = await resolveTask(selected.id, decision, note, token);
       await refresh();
     } catch (err) {
+      onApiError(err);
       decideError = String(err);
     } finally {
       deciding = false;
@@ -131,32 +174,42 @@
 <div class="shell wide">
   <header class="top">
     <h1>{t("inboxTitle")}</h1>
-    <button onclick={() => setLang(lang.current === "ar" ? "en" : "ar")}>
-      {lang.current === "ar" ? "English" : "العربية"}
-    </button>
+    <div class="row">
+      {#if connected && user}
+        <span class="muted">{user.displayName} · {user.role}</span>
+        <button onclick={signOut}>{t("signOut")}</button>
+      {/if}
+      <button onclick={() => setLang(lang.current === "ar" ? "en" : "ar")}>
+        {lang.current === "ar" ? "English" : "العربية"}
+      </button>
+    </div>
   </header>
 
   {#if !connected}
     <form class="card" onsubmit={connect}>
       <label class="field">
-        <span>{t("staffToken")}</span>
+        <span>{t("username")}</span>
         <input
           dir="ltr"
-          type="password"
-          value={token}
-          oninput={(e) => (token = e.currentTarget.value)}
+          autocomplete="username"
+          required
+          value={username}
+          oninput={(e) => (username = e.currentTarget.value)}
         />
       </label>
       <label class="field">
-        <span>{t("reviewerName")}</span>
+        <span>{t("password")}</span>
         <input
-          value={reviewer}
+          dir="ltr"
+          type="password"
+          autocomplete="current-password"
           required
-          oninput={(e) => (reviewer = e.currentTarget.value)}
+          value={password}
+          oninput={(e) => (password = e.currentTarget.value)}
         />
       </label>
       {#if connectError}<p class="error">{connectError}</p>{/if}
-      <button class="primary" type="submit">{t("connect")}</button>
+      <button class="primary" type="submit">{t("signIn")}</button>
     </form>
   {:else if !selected}
     <div class="card">

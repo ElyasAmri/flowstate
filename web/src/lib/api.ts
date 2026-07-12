@@ -100,22 +100,45 @@ export const submit = (
 export const caseByReference = (reference: string) =>
   request<CaseView>(`/api/cases/${encodeURIComponent(reference.trim())}`);
 
-// --- staff (bearer token) -------------------------------------------------------
+// --- staff (session or machine token) ---------------------------------------------
+
+export interface UserView {
+  id: string;
+  username: string;
+  displayName: string;
+  role: string;
+}
+
+export interface MeView {
+  machine: boolean;
+  user?: UserView;
+}
+
+export const login = (username: string, password: string) =>
+  request<{ token: string; user: UserView }>("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ username, password }),
+  });
+
+export const logout = (token: string) =>
+  request<null>("/api/auth/logout", { method: "POST", body: "{}" }, token);
+
+export const me = (token: string) => request<MeView>("/api/auth/me", {}, token);
 
 export const listTasks = (status: string, token: string) =>
   request<TaskView[]>(`/api/tasks?status=${status}`, {}, token);
 
-export const claimTask = (id: string, assignee: string, token: string) =>
+/** Claims are attributed server-side to the logged-in identity. */
+export const claimTask = (id: string, token: string) =>
   request<TaskView>(
     `/api/tasks/${encodeURIComponent(id)}/claim`,
-    { method: "POST", body: JSON.stringify({ assignee }) },
+    { method: "POST", body: "{}" },
     token,
   );
 
 export const resolveTask = (
   id: string,
   decision: "approve" | "reject",
-  by: string,
   note: string,
   token: string,
 ) =>
@@ -123,7 +146,7 @@ export const resolveTask = (
     `/api/tasks/${encodeURIComponent(id)}/resolve`,
     {
       method: "POST",
-      body: JSON.stringify({ decision, by, note: note || null }),
+      body: JSON.stringify({ decision, note: note || null }),
     },
     token,
   );

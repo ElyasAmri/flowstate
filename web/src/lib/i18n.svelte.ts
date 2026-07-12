@@ -43,9 +43,10 @@ const dict = {
   outcome_rejected: { ar: "مرفوض", en: "Rejected" },
   // inbox
   inboxTitle: { ar: "صندوق الحالات", en: "Case Inbox" },
-  staffToken: { ar: "رمز الدخول", en: "Staff token" },
-  reviewerName: { ar: "اسم المراجع", en: "Reviewer name" },
-  connect: { ar: "دخول", en: "Connect" },
+  username: { ar: "اسم المستخدم", en: "Username" },
+  password: { ar: "كلمة المرور", en: "Password" },
+  signIn: { ar: "تسجيل الدخول", en: "Sign in" },
+  signOut: { ar: "تسجيل الخروج", en: "Sign out" },
   openTasks: { ar: "حالات بانتظار القرار", en: "Cases awaiting a decision" },
   noTasks: { ar: "لا توجد حالات معلّقة.", en: "No pending cases." },
   claim: { ar: "استلام", en: "Claim" },

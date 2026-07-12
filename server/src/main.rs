@@ -36,6 +36,17 @@ async fn main() {
             .unwrap_or_else(|e| panic!("opening store {db}: {e:?}")),
     );
 
+    // First boot: create the admin account (password from
+    // FLOWSTATE_ADMIN_PASSWORD, else generated and printed exactly once).
+    match core.ensure_admin(std::env::var("FLOWSTATE_ADMIN_PASSWORD").ok()) {
+        Ok(Some(generated)) => {
+            println!("created admin account — username: admin, password: {generated}");
+            println!("(printed once; change it or set FLOWSTATE_ADMIN_PASSWORD next boot)");
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("warning: admin bootstrap failed: {e:?}"),
+    }
+
     // Finish anything a previous process acknowledged but never applied.
     match core.recover() {
         Ok(0) => {}

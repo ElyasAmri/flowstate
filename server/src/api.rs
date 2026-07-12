@@ -4,10 +4,10 @@
 //! the token is configured; /healthz never does. Handlers run the synchronous
 //! core via spawn_blocking — SQLite work is short, agent calls may not be.
 
-use crate::executor::{CaseView, Core, CoreError, TaskView};
+use crate::executor::{CaseView, Core, CoreError, TaskView, UserView};
 use crate::model::{ChannelDefinition, FlowDefinition, Value};
-use axum::extract::{Path, Query, Request, State};
-use axum::http::{header::AUTHORIZATION, StatusCode};
+use axum::extract::{Extension, Path, Query, Request, State};
+use axum::http::{header::AUTHORIZATION, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -16,6 +16,38 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// The authenticated caller on a staff route.
+#[derive(Debug, Clone)]
+pub enum Auth {
+    /// The configured machine token (automation/CI), or dev-open mode when
+    /// neither a token nor any user account is configured. Full access.
+    Machine,
+    /// A logged-in staff member; actions are attributed to this identity.
+    User(UserView),
+}
+
+impl Auth {
+    fn require(&self, allowed: &[&str]) -> Result<(), CoreError> {
+        match self {
+            Auth::Machine => Ok(()),
+            Auth::User(u) if allowed.contains(&u.role.as_str()) => Ok(()),
+            Auth::User(u) => Err(CoreError::Forbidden(format!(
+                "role {} may not perform this action (needs {})",
+                u.role,
+                allowed.join(" or ")
+            ))),
+        }
+    }
+}
+
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::to_string)
+}
+
 pub fn app(core: Arc<Core>) -> Router {
     // Citizen-facing routes are public: submission needs no account, and case
     // status is guarded by the unguessable reference number. Everything else
@@ -23,8 +55,12 @@ pub fn app(core: Arc<Core>) -> Router {
     let public = Router::new()
         .route("/api/doors", get(doors))
         .route("/api/flows/{flow_id}/doors/{door_id}/submit", post(submit))
-        .route("/api/cases/{reference}", get(get_case));
+        .route("/api/cases/{reference}", get(get_case))
+        .route("/api/auth/login", post(login));
     let staff = Router::new()
+        .route("/api/auth/logout", post(logout))
+        .route("/api/auth/me", get(me))
+        .route("/api/users", get(list_users).post(create_user))
         .route("/api/flows", get(list_flows))
         .route("/api/flows/{id}", put(put_flow).get(get_flow))
         .route("/api/channels", get(list_channels))
@@ -48,27 +84,48 @@ impl IntoResponse for CoreError {
             CoreError::NotFound(m) => (StatusCode::NOT_FOUND, m),
             CoreError::Conflict(m) => (StatusCode::CONFLICT, m),
             CoreError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
+            CoreError::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m),
+            CoreError::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             CoreError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
         };
         (status, Json(serde_json::json!({ "error": message }))).into_response()
     }
 }
 
-async fn auth(State(core): State<Arc<Core>>, req: Request, next: Next) -> Response {
-    if let Some(token) = &core.api_token {
-        let presented = req
-            .headers()
-            .get(AUTHORIZATION)
-            .and_then(|v| v.to_str().ok());
-        if presented != Some(format!("Bearer {token}").as_str()) {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "error": "unauthorized" })),
-            )
-                .into_response();
+/// Resolve the caller: the machine token, a session token, or dev-open mode
+/// (no token configured AND no user accounts). Everyone else is refused.
+async fn auth(State(core): State<Arc<Core>>, mut req: Request, next: Next) -> Response {
+    let presented = bearer(req.headers());
+    let resolved: Result<Auth, CoreError> = match presented {
+        Some(tok) if core.api_token.as_deref() == Some(tok.as_str()) => Ok(Auth::Machine),
+        Some(tok) => {
+            let core = core.clone();
+            match blocking(move || core.auth_user(&tok)).await {
+                Ok(Some(user)) => Ok(Auth::User(user)),
+                Ok(None) => Err(CoreError::Unauthorized("invalid or expired session".into())),
+                Err(e) => Err(e),
+            }
         }
+        None => {
+            let core = core.clone();
+            match blocking(move || {
+                Ok(core.api_token.is_none() && !core.has_users()?)
+            })
+            .await
+            {
+                Ok(true) => Ok(Auth::Machine),
+                Ok(false) => Err(CoreError::Unauthorized("authentication required".into())),
+                Err(e) => Err(e),
+            }
+        }
+    };
+    match resolved {
+        Ok(auth) => {
+            req.extensions_mut().insert(auth);
+            next.run(req).await
+        }
+        Err(e) => e.into_response(),
     }
-    next.run(req).await
 }
 
 /// Run a synchronous core operation off the async worker threads.
@@ -80,13 +137,79 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| CoreError::Internal(format!("blocking task: {e}")))?
 }
 
+// --- auth -----------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct LoginBody {
+    username: String,
+    password: String,
+}
+
+async fn login(
+    State(core): State<Arc<Core>>,
+    Json(body): Json<LoginBody>,
+) -> Result<Json<crate::executor::LoginView>, CoreError> {
+    blocking(move || core.login(&body.username, &body.password))
+        .await
+        .map(Json)
+}
+
+async fn logout(
+    State(core): State<Arc<Core>>,
+    headers: HeaderMap,
+) -> Result<StatusCode, CoreError> {
+    if let Some(token) = bearer(&headers) {
+        blocking(move || core.logout(&token)).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn me(Extension(auth): Extension<Auth>) -> Result<Json<serde_json::Value>, CoreError> {
+    Ok(Json(match auth {
+        Auth::Machine => serde_json::json!({ "machine": true }),
+        Auth::User(u) => serde_json::json!({ "machine": false, "user": u }),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateUserBody {
+    username: String,
+    display_name: String,
+    role: String,
+    password: String,
+}
+
+async fn create_user(
+    State(core): State<Arc<Core>>,
+    Extension(auth): Extension<Auth>,
+    Json(body): Json<CreateUserBody>,
+) -> Result<Json<UserView>, CoreError> {
+    auth.require(&["admin"])?;
+    blocking(move || {
+        core.create_user(&body.username, &body.display_name, &body.role, &body.password)
+    })
+    .await
+    .map(Json)
+}
+
+async fn list_users(
+    State(core): State<Arc<Core>>,
+    Extension(auth): Extension<Auth>,
+) -> Result<Json<Vec<UserView>>, CoreError> {
+    auth.require(&["admin"])?;
+    blocking(move || core.users()).await.map(Json)
+}
+
 // --- flows / channels -------------------------------------------------------------
 
 async fn put_flow(
     State(core): State<Arc<Core>>,
+    Extension(auth): Extension<Auth>,
     Path(id): Path<String>,
     Json(flow): Json<FlowDefinition>,
 ) -> Result<StatusCode, CoreError> {
+    auth.require(&["admin", "policy_maker"])?;
     if flow.id != id {
         return Err(CoreError::BadRequest(format!(
             "path id {id:?} does not match flow id {:?}",
@@ -112,9 +235,11 @@ async fn list_flows(
 
 async fn put_channel(
     State(core): State<Arc<Core>>,
+    Extension(auth): Extension<Auth>,
     Path(id): Path<String>,
     Json(channel): Json<ChannelDefinition>,
 ) -> Result<StatusCode, CoreError> {
+    auth.require(&["admin", "policy_maker"])?;
     if channel.id != id {
         return Err(CoreError::BadRequest(format!(
             "path id {id:?} does not match channel id {:?}",
@@ -179,17 +304,24 @@ async fn list_tasks(
 
 #[derive(Deserialize)]
 struct ClaimBody {
-    assignee: String,
+    /// Assignee name; honored only for machine callers. A logged-in user's
+    /// claim is attributed to their own identity, whatever the body says.
+    #[serde(default)]
+    assignee: Option<String>,
 }
 
 async fn claim(
     State(core): State<Arc<Core>>,
+    Extension(auth): Extension<Auth>,
     Path(id): Path<String>,
     Json(body): Json<ClaimBody>,
 ) -> Result<Json<TaskView>, CoreError> {
-    blocking(move || core.claim(&id, &body.assignee))
-        .await
-        .map(Json)
+    auth.require(&["admin", "bureaucrat"])?;
+    let assignee = match &auth {
+        Auth::User(u) => u.display_name.clone(),
+        Auth::Machine => body.assignee.unwrap_or_else(|| "machine".to_string()),
+    };
+    blocking(move || core.claim(&id, &assignee)).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -206,14 +338,20 @@ struct ResolveBody {
 
 async fn resolve(
     State(core): State<Arc<Core>>,
+    Extension(auth): Extension<Auth>,
     Path(id): Path<String>,
     Json(body): Json<ResolveBody>,
 ) -> Result<Json<CaseView>, CoreError> {
-    blocking(move || {
-        core.resolve(&id, &body.decision, body.by.as_deref(), body.note.as_deref())
-    })
-    .await
-    .map(Json)
+    auth.require(&["admin", "bureaucrat"])?;
+    // A logged-in user's decision is attributed to their own identity; the
+    // client-supplied name is honored only for machine callers.
+    let by = match &auth {
+        Auth::User(u) => Some(u.display_name.clone()),
+        Auth::Machine => body.by.clone(),
+    };
+    blocking(move || core.resolve(&id, &body.decision, by.as_deref(), body.note.as_deref()))
+        .await
+        .map(Json)
 }
 
 async fn doors(

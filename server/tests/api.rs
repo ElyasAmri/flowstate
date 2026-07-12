@@ -618,3 +618,131 @@ async fn citizen_routes_are_public_and_doors_expose_field_schemas() {
 
     cleanup(&db);
 }
+
+/// Request with a specific bearer token.
+fn with_token(method: &str, uri: &str, token: &str, body: Option<Value>) -> Request<Body> {
+    let mut b = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"));
+    let body = match body {
+        Some(v) => {
+            b = b.header("content-type", "application/json");
+            Body::from(v.to_string())
+        }
+        None => Body::empty(),
+    };
+    b.body(body).unwrap()
+}
+
+async fn json_of(resp: axum::response::Response) -> Value {
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn rbac_roles_gate_actions_and_identity_is_attributed() {
+    let db = temp_db();
+    let core = Arc::new(Core::open(&db, registry(), Some("machinetok".to_string())).unwrap());
+    core.create_user("pm", "Policy Maker", "policy_maker", "password123").unwrap();
+    core.create_user("clerk", "Clerk One", "bureaucrat", "password123").unwrap();
+    let api = app(core);
+
+    // Login for both users; a bad password is refused.
+    let r = api.clone().oneshot(with_token("POST", "/api/auth/login", "none",
+        Some(json!({ "username": "pm", "password": "wrong" })))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = api.clone().oneshot(with_token("POST", "/api/auth/login", "none",
+        Some(json!({ "username": "pm", "password": "password123" })))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let pm_token = json_of(r).await["token"].as_str().unwrap().to_string();
+    let r = api.clone().oneshot(with_token("POST", "/api/auth/login", "none",
+        Some(json!({ "username": "clerk", "password": "password123" })))).await.unwrap();
+    let clerk_token = json_of(r).await["token"].as_str().unwrap().to_string();
+
+    // /me identifies the caller and role.
+    let r = api.clone().oneshot(with_token("GET", "/api/auth/me", &clerk_token, None)).await.unwrap();
+    let who = json_of(r).await;
+    assert_eq!(who["user"]["role"], "bureaucrat");
+    assert_eq!(who["user"]["displayName"], "Clerk One");
+
+    // Authoring: the policy maker may write flows; the bureaucrat may not.
+    let r = api.clone().oneshot(with_token("PUT", "/api/channels/ch-app", &pm_token,
+        Some(ui_channel("ch-app", "App")))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = api.clone().oneshot(with_token("PUT", "/api/channels/ch-desk", &pm_token,
+        Some(ui_channel("ch-desk", "Desk")))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = api.clone().oneshot(with_token("PUT", "/api/flows/gate", &pm_token,
+        Some(gate_flow()))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = api.clone().oneshot(with_token("PUT", "/api/flows/gate", &clerk_token,
+        Some(gate_flow()))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    // User management is admin-only.
+    let r = api.clone().oneshot(with_token("GET", "/api/users", &pm_token, None)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = api.clone().oneshot(with_token("GET", "/api/users", "machinetok", None)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // Anonymous staff access is refused outright (public citizen routes work).
+    let (s, _) = call(&api, "GET", "/api/tasks", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, case) = call(&api, "POST", "/api/flows/gate/doors/n-door/submit",
+        Some(json!({ "payload": { "applicant": "Omar", "proof": "lease" } }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let task_id = case["pendingTask"]["id"].as_str().unwrap().to_string();
+    let run_id = case["runId"].as_str().unwrap().to_string();
+
+    // Deciding is a bureaucrat action, not a policy-maker one.
+    let r = api.clone().oneshot(with_token("POST", &format!("/api/tasks/{task_id}/claim"),
+        &pm_token, Some(json!({})))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    // The clerk's claim and decision are attributed to their real identity,
+    // ignoring any client-supplied name.
+    let r = api.clone().oneshot(with_token("POST", &format!("/api/tasks/{task_id}/claim"),
+        &clerk_token, Some(json!({ "assignee": "Impostor" })))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(json_of(r).await["assignee"], "Clerk One");
+    let r = api.clone().oneshot(with_token("POST", &format!("/api/tasks/{task_id}/resolve"),
+        &clerk_token, Some(json!({ "decision": "approve", "by": "Impostor" })))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = api.clone().oneshot(with_token("GET", &format!("/api/runs/{run_id}/audit"),
+        "machinetok", None)).await.unwrap();
+    let audit = json_of(r).await;
+    let resolved = audit["events"].as_array().unwrap().iter()
+        .find(|e| e["kind"] == "gate_resolved").unwrap();
+    assert_eq!(resolved["detail"]["resolvedBy"], "Clerk One");
+
+    // Logout invalidates the session.
+    let r = api.clone().oneshot(with_token("POST", "/api/auth/logout", &clerk_token,
+        Some(json!({})))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = api.clone().oneshot(with_token("GET", "/api/auth/me", &clerk_token, None)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    cleanup(&db);
+}
+
+#[tokio::test]
+async fn first_boot_creates_admin_with_a_generated_password() {
+    let db = temp_db();
+    let core = Arc::new(Core::open(&db, registry(), None).unwrap());
+    let generated = core.ensure_admin(None).unwrap().expect("generated password");
+    assert!(core.ensure_admin(None).unwrap().is_none(), "bootstrap is once");
+    let api = app(core);
+    let r = api.clone().oneshot(with_token("POST", "/api/auth/login", "none",
+        Some(json!({ "username": "admin", "password": generated })))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(json_of(r).await["user"]["role"], "admin");
+    // With users present, anonymous staff access is closed even without a
+    // machine token.
+    let (s, _) = call(&api, "GET", "/api/tasks", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    cleanup(&db);
+}

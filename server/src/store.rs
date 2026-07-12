@@ -80,6 +80,20 @@ CREATE TABLE IF NOT EXISTS timers (
 CREATE INDEX IF NOT EXISTS idx_timers_due ON timers(fired, due_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON human_tasks(status);
 CREATE INDEX IF NOT EXISTS idx_cases_reference ON cases(reference_no);
+CREATE TABLE IF NOT EXISTS users (
+  id             TEXT PRIMARY KEY,
+  username       TEXT NOT NULL UNIQUE,
+  display_name   TEXT NOT NULL,
+  role           TEXT NOT NULL,
+  password_hash  TEXT NOT NULL,
+  created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash  TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL REFERENCES users(id),
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  expires_at  TEXT NOT NULL
+);
 ";
 
 pub fn open(path: &str) -> Result<Connection> {
@@ -413,6 +427,97 @@ pub fn open_task_for_case(conn: &Connection, case_id: &str) -> Result<Option<Tas
         task_from_row,
     )
     .optional()
+}
+
+// --- users / sessions ----------------------------------------------------------------
+
+pub struct UserRow {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub role: String,
+    pub password_hash: String,
+}
+
+const USER_COLS: &str = "id, username, display_name, role, password_hash";
+
+fn user_from_row(r: &rusqlite::Row) -> rusqlite::Result<UserRow> {
+    Ok(UserRow {
+        id: r.get(0)?,
+        username: r.get(1)?,
+        display_name: r.get(2)?,
+        role: r.get(3)?,
+        password_hash: r.get(4)?,
+    })
+}
+
+pub fn create_user(
+    conn: &Connection,
+    id: &str,
+    username: &str,
+    display_name: &str,
+    role: &str,
+    password_hash: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO users (id, username, display_name, role, password_hash)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, username, display_name, role, password_hash],
+    )?;
+    Ok(())
+}
+
+pub fn user_by_username(conn: &Connection, username: &str) -> Result<Option<UserRow>> {
+    conn.query_row(
+        &format!("SELECT {USER_COLS} FROM users WHERE username = ?1"),
+        params![username],
+        user_from_row,
+    )
+    .optional()
+}
+
+pub fn list_users(conn: &Connection) -> Result<Vec<UserRow>> {
+    let mut stmt =
+        conn.prepare(&format!("SELECT {USER_COLS} FROM users ORDER BY username"))?;
+    let rows = stmt.query_map([], user_from_row)?;
+    rows.collect()
+}
+
+pub fn user_count(conn: &Connection) -> Result<i64> {
+    conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+}
+
+pub fn create_session(
+    conn: &Connection,
+    token_hash: &str,
+    user_id: &str,
+    expires_in_hours: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO sessions (token_hash, user_id, expires_at)
+         VALUES (?1, ?2, datetime('now', ?3))",
+        params![token_hash, user_id, format!("+{expires_in_hours} hours")],
+    )?;
+    Ok(())
+}
+
+/// The user for a live (unexpired) session token hash.
+pub fn session_user(conn: &Connection, token_hash: &str) -> Result<Option<UserRow>> {
+    conn.query_row(
+        &format!(
+            "SELECT {USER_COLS} FROM users u
+             JOIN sessions s ON s.user_id = u.id
+             WHERE s.token_hash = ?1 AND s.expires_at > datetime('now')"
+        ),
+        params![token_hash],
+        user_from_row,
+    )
+    .optional()
+}
+
+pub fn delete_session(conn: &Connection, token_hash: &str) -> Result<()> {
+    conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![token_hash])?;
+    Ok(())
 }
 
 // --- timers ------------------------------------------------------------------------

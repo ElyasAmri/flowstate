@@ -37,6 +37,8 @@ pub enum CoreError {
     NotFound(String),
     Conflict(String),
     BadRequest(String),
+    Unauthorized(String),
+    Forbidden(String),
     Internal(String),
 }
 
@@ -129,6 +131,41 @@ pub struct AuditView {
     pub events: Vec<AuditEvent>,
 }
 
+// --- staff identity ----------------------------------------------------------------
+
+pub const ROLES: [&str; 3] = ["admin", "policy_maker", "bureaucrat"];
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserView {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub role: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginView {
+    pub token: String,
+    pub user: UserView,
+}
+
+fn user_view(u: store::UserRow) -> UserView {
+    UserView {
+        id: u.id,
+        username: u.username,
+        display_name: u.display_name,
+        role: u.role,
+    }
+}
+
+fn token_hash(token: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(token.as_bytes());
+    hex::encode(h.finalize())
+}
+
 // --- event hashing ---------------------------------------------------------------
 
 /// Chain hash: sha256(prev_hash ‖ seq ‖ kind ‖ node_id ‖ detail-json), hex.
@@ -197,6 +234,112 @@ impl Core {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    // --- staff accounts + sessions ------------------------------------------------
+
+    pub fn create_user(
+        &self,
+        username: &str,
+        display_name: &str,
+        role: &str,
+        password: &str,
+    ) -> CoreResult<UserView> {
+        if !ROLES.contains(&role) {
+            return Err(CoreError::BadRequest(format!(
+                "role must be one of {}, got {role:?}",
+                ROLES.join(", ")
+            )));
+        }
+        if username.trim().is_empty() || password.len() < 8 {
+            return Err(CoreError::BadRequest(
+                "username required; password must be at least 8 characters".into(),
+            ));
+        }
+        use argon2::password_hash::{rand_core::OsRng, SaltString};
+        use argon2::{Argon2, PasswordHasher};
+        let salt = SaltString::generate(&mut OsRng);
+        let hash = Argon2::default()
+            .hash_password(password.as_bytes(), &salt)
+            .map_err(|e| CoreError::Internal(format!("hashing password: {e}")))?
+            .to_string();
+        let id = Uuid::new_v4().to_string();
+        let guard = self.lock();
+        if store::user_by_username(&guard, username)?.is_some() {
+            return Err(CoreError::Conflict(format!("username {username:?} taken")));
+        }
+        store::create_user(&guard, &id, username, display_name, role, &hash)?;
+        Ok(UserView {
+            id,
+            username: username.to_string(),
+            display_name: display_name.to_string(),
+            role: role.to_string(),
+        })
+    }
+
+    /// Verify credentials and mint a session token (returned once, stored
+    /// hashed, valid 7 days).
+    pub fn login(&self, username: &str, password: &str) -> CoreResult<LoginView> {
+        use argon2::{Argon2, PasswordHash, PasswordVerifier};
+        let user = store::user_by_username(&self.lock(), username)?
+            .ok_or_else(|| CoreError::Unauthorized("invalid username or password".into()))?;
+        let parsed = PasswordHash::new(&user.password_hash)
+            .map_err(|e| CoreError::Internal(format!("stored hash: {e}")))?;
+        if Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_err()
+        {
+            return Err(CoreError::Unauthorized("invalid username or password".into()));
+        }
+        let token = format!(
+            "{}{}",
+            Uuid::new_v4().simple(),
+            Uuid::new_v4().simple()
+        );
+        store::create_session(&self.lock(), &token_hash(&token), &user.id, 24 * 7)?;
+        Ok(LoginView {
+            token,
+            user: user_view(user),
+        })
+    }
+
+    pub fn logout(&self, token: &str) -> CoreResult<()> {
+        store::delete_session(&self.lock(), &token_hash(token))?;
+        Ok(())
+    }
+
+    /// The user behind a session token, if the session is live.
+    pub fn auth_user(&self, token: &str) -> CoreResult<Option<UserView>> {
+        Ok(store::session_user(&self.lock(), &token_hash(token))?.map(user_view))
+    }
+
+    pub fn users(&self) -> CoreResult<Vec<UserView>> {
+        Ok(store::list_users(&self.lock())?
+            .into_iter()
+            .map(user_view)
+            .collect())
+    }
+
+    pub fn has_users(&self) -> CoreResult<bool> {
+        Ok(store::user_count(&self.lock())? > 0)
+    }
+
+    /// First-boot bootstrap: when no users exist, create the admin account.
+    /// Uses `password` when given, else generates one and returns it (the
+    /// caller prints it exactly once).
+    pub fn ensure_admin(&self, password: Option<String>) -> CoreResult<Option<String>> {
+        if self.has_users()? {
+            return Ok(None);
+        }
+        let (pw, generated) = match password {
+            Some(p) => (p, None),
+            None => {
+                let p = Uuid::new_v4().simple().to_string();
+                (p.clone(), Some(p))
+            }
+        };
+        self.create_user("admin", "Administrator", "admin", &pw)?;
+        Ok(generated)
     }
 
     // --- flows / channels -------------------------------------------------------

@@ -141,6 +141,12 @@ and the two web surfaces can be built in parallel.
   (email or phone OTP) — national eID is a Phase-4 connector, but leave the seam.
 - i18n framework in all UIs (en/ar), RTL layout tested.
 
+> **Progress:** the two web surfaces (Arabic-first citizen page, bureaucrat
+> inbox) and login/RBAC with server-side identity attribution are done and
+> browser-verified. Remaining in this phase: citizen OTP identity, document
+> upload, the notification connector, studio→server persistence with
+> draft/publish versioning, and dry-run simulation.
+
 **Exit:** the full demo scenario, for real: citizen submits with a document on
 one machine, agent classifies, bureaucrat gets notified and decides on another
 machine, citizen sees status change and receives the decision letter — all
