@@ -346,6 +346,9 @@ app/            Tauri 2 desktop client (Vite + Svelte 5 + Tailwind 4)
     run.rs               run_shell + run_agent (the only Fanar touchpoint)
     flows.rs             flow library + compiled-YAML persistence
     channels.rs          channel registry persistence
+server/         Runtime service (Rust): the headless flow engine; grows into
+                the durable Phase-1 runtime (docs/phase1-runtime-design.md)
+spec/vectors/   Golden test vectors both engines (TS + Rust) must pass
 examples/       Three loadable example flows (the evaluation loop) + channels
 eval/           Evaluation harness: dataset parsers, flow builder, scorer,
                 and run_demo.sh (parse -> build -> compile-check -> score)

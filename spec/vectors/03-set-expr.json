@@ -1,0 +1,33 @@
+{
+  "name": "set node: literals, numbers, guards as values, unknown paths, cross-type equality",
+  "description": "A set action evaluates each assignment against vars with a NULL outcome: outcome.* paths yield a benign false inside a set node. Unknown variables also yield false. Cross-type equality compares string forms ('0' == 0 is true). Negation binds a comparison result.",
+  "flow": {
+    "id": "set-expr",
+    "title": "Set expressions",
+    "nodes": [
+      { "id": "n-door", "kind": "channel", "label": "Door", "channelId": "ch-door", "position": { "x": 0, "y": 0 } },
+      { "id": "n-set", "kind": "action", "op": "set", "label": "Assign", "position": { "x": 200, "y": 0 }, "assignments": [
+        { "var": "a", "expr": "\"x\"" },
+        { "var": "b", "expr": "2" },
+        { "var": "c", "expr": "n >= 3" },
+        { "var": "d", "expr": "outcome.text" },
+        { "var": "e", "expr": "missing" },
+        { "var": "f", "expr": "'0' == 0" },
+        { "var": "g", "expr": "!(n == 5)" }
+      ] },
+      { "id": "n-out", "kind": "channel", "label": "Out", "channelId": "ch-door", "outcome": "issued", "position": { "x": 400, "y": 0 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n-door", "to": "n-set" },
+      { "id": "e2", "from": "n-set", "to": "n-out" }
+    ]
+  },
+  "entryNodeId": "n-door",
+  "payload": { "n": 5 },
+  "expect": {
+    "status": "done",
+    "vars": { "n": 5, "a": "x", "b": 2, "c": true, "d": false, "e": false, "f": true, "g": false },
+    "result": "",
+    "visited": ["n-door", "n-set", "n-out", "n-out"]
+  }
+}

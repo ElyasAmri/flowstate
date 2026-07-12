@@ -1,0 +1,45 @@
+{
+  "name": "nested flow: channel bound to a sub-flow runs it inline and merges its vars back",
+  "description": "A channel node bound to { kind: flow } runs the referenced sub-flow seeded with the parent's vars; the child's vars merge back into the parent. The parent trace records one entry for the nested node. Requires a channel registry and flow resolver.",
+  "flow": {
+    "id": "parent",
+    "title": "Parent",
+    "nodes": [
+      { "id": "p-in", "kind": "channel", "channelId": "ch-parent-in", "label": "Parent intake", "position": { "x": 0, "y": 0 } },
+      { "id": "p-nested", "kind": "channel", "channelId": "ch-nested", "label": "Run sub-flow", "position": { "x": 200, "y": 0 } },
+      { "id": "p-out", "kind": "channel", "channelId": "ch-parent-in", "label": "Done", "outcome": "issued", "position": { "x": 400, "y": 0 } }
+    ],
+    "edges": [
+      { "id": "pe-1", "from": "p-in", "to": "p-nested" },
+      { "id": "pe-2", "from": "p-nested", "to": "p-out" }
+    ]
+  },
+  "flows": [
+    {
+      "id": "draft-sub",
+      "title": "Draft update",
+      "nodes": [
+        { "id": "s-in", "kind": "channel", "channelId": "ch-sub-in", "label": "Sub intake", "position": { "x": 0, "y": 0 } },
+        { "id": "s-draft", "kind": "action", "op": "set", "label": "Draft update", "assignments": [ { "var": "draft", "expr": "national_id" } ], "position": { "x": 200, "y": 0 } },
+        { "id": "s-out", "kind": "channel", "channelId": "ch-sub-in", "label": "Return draft", "outcome": "issued", "position": { "x": 400, "y": 0 } }
+      ],
+      "edges": [
+        { "id": "se-1", "from": "s-in", "to": "s-draft" },
+        { "id": "se-2", "from": "s-draft", "to": "s-out" }
+      ]
+    }
+  ],
+  "channels": [
+    { "id": "ch-parent-in", "title": "Parent app", "direction": "both", "binding": { "kind": "ui" }, "accepts": [], "returns": [ { "name": "submit", "fields": [ { "name": "national_id", "type": "string" } ] } ] },
+    { "id": "ch-sub-in", "title": "Sub service", "direction": "both", "binding": { "kind": "service", "scope": "internal" }, "accepts": [], "returns": [ { "name": "submit", "fields": [ { "name": "national_id", "type": "string" } ] } ] },
+    { "id": "ch-nested", "title": "Nested flow channel", "direction": "both", "binding": { "kind": "flow", "flowId": "draft-sub" }, "accepts": [], "returns": [] }
+  ],
+  "entryNodeId": "p-in",
+  "payload": { "national_id": "28456193" },
+  "expect": {
+    "status": "done",
+    "vars": { "national_id": "28456193", "draft": "28456193" },
+    "result": "",
+    "visited": ["p-in", "p-nested", "p-out", "p-out"]
+  }
+}

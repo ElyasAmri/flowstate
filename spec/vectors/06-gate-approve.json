@@ -1,0 +1,33 @@
+{
+  "name": "human gate: suspend, operator approves, guarded resume",
+  "description": "A non-entry channel node with no terminal outcome and a guarded split is a human gate: the run suspends with a templated prompt, and resolving with approve satisfies the outcome.verdict guard. The gate node appears twice in the trace (awaiting + approved).",
+  "flow": {
+    "id": "gate",
+    "title": "Gate",
+    "nodes": [
+      { "id": "n-door", "kind": "channel", "label": "Door", "channelId": "ch-app", "position": { "x": 0, "y": 0 } },
+      { "id": "n-agent", "kind": "agent", "label": "Assess", "agentRef": "assessor", "prompt": "Assess {{proof}}", "position": { "x": 200, "y": 0 } },
+      { "id": "n-gate", "kind": "channel", "label": "Bureaucrat desk", "channelId": "ch-desk", "description": "Review case for {{applicant}}", "position": { "x": 400, "y": 0 } },
+      { "id": "n-issue", "kind": "action", "op": "log", "label": "Issue", "message": "issued", "position": { "x": 600, "y": -100 } },
+      { "id": "n-reject", "kind": "action", "op": "log", "label": "Reject", "message": "rejected", "position": { "x": 600, "y": 100 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n-door", "to": "n-agent" },
+      { "id": "e2", "from": "n-agent", "to": "n-gate", "set": [ { "var": "addr_verdict", "expr": "outcome.verdict" } ] },
+      { "id": "e-app", "from": "n-gate", "to": "n-issue", "guard": "outcome.verdict == \"approve\"", "set": [ { "var": "outcome", "expr": "'issued'" } ] },
+      { "id": "e-rej", "from": "n-gate", "to": "n-reject", "set": [ { "var": "outcome", "expr": "'rejected'" } ] }
+    ]
+  },
+  "entryNodeId": "n-door",
+  "payload": { "applicant": "Ahmad", "proof": "P.O. Box lease" },
+  "agent": [
+    { "prompt": "Assess P.O. Box lease", "text": "hmm\nVERDICT: ambiguous" }
+  ],
+  "gates": ["approve"],
+  "expect": {
+    "status": "done",
+    "vars": { "applicant": "Ahmad", "proof": "P.O. Box lease", "addr_verdict": "ambiguous", "outcome": "issued" },
+    "result": "hmm\nVERDICT: ambiguous",
+    "visited": ["n-door", "n-agent", "n-gate", "n-gate", "n-issue", "n-issue"]
+  }
+}

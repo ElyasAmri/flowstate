@@ -1,0 +1,30 @@
+{
+  "name": "shell action: templated command, branch on outcome.exit, edge set on the taken branch",
+  "description": "The shell command is templated from the payload (asserted). A non-zero exit fails the guarded edge, so the open fall-through is taken and its edge set applies.",
+  "flow": {
+    "id": "shell-branch",
+    "title": "Shell branch",
+    "nodes": [
+      { "id": "n-door", "kind": "channel", "label": "Door", "channelId": "ch-door", "position": { "x": 0, "y": 0 } },
+      { "id": "n-shell", "kind": "action", "op": "shell", "label": "Check ID", "command": "check --id {{national_id}}", "position": { "x": 200, "y": 0 } },
+      { "id": "n-issue", "kind": "action", "op": "log", "label": "Issue", "message": "issued", "position": { "x": 400, "y": -100 } },
+      { "id": "n-reject", "kind": "action", "op": "log", "label": "Reject", "message": "rejected", "position": { "x": 400, "y": 100 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n-door", "to": "n-shell" },
+      { "id": "e-ok", "from": "n-shell", "to": "n-issue", "guard": "outcome.exit == 0", "set": [ { "var": "outcome", "expr": "'issued'" } ] },
+      { "id": "e-bad", "from": "n-shell", "to": "n-reject", "set": [ { "var": "outcome", "expr": "'rejected'" } ] }
+    ]
+  },
+  "entryNodeId": "n-door",
+  "payload": { "national_id": "998" },
+  "shell": [
+    { "command": "check --id 998", "exit": 1, "text": "NO MATCH" }
+  ],
+  "expect": {
+    "status": "done",
+    "vars": { "national_id": "998", "outcome": "rejected" },
+    "result": "",
+    "visited": ["n-door", "n-shell", "n-reject", "n-reject"]
+  }
+}

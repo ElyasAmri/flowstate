@@ -1,0 +1,29 @@
+{
+  "name": "guarded edges are tried before the unconditional fall-through, in declaration order",
+  "description": "The decision's out-edges are declared open-first, but the runtime reorders guarded-first: with n=5 the first true guard (n >= 3, declared before n >= 10) wins over the open edge.",
+  "flow": {
+    "id": "guard-order",
+    "title": "Guard order",
+    "nodes": [
+      { "id": "n-door", "kind": "channel", "label": "Door", "channelId": "ch-door", "position": { "x": 0, "y": 0 } },
+      { "id": "n-d", "kind": "decision", "label": "Branch", "position": { "x": 200, "y": 0 } },
+      { "id": "n-a", "kind": "action", "op": "log", "label": "A", "message": "A", "position": { "x": 400, "y": -100 } },
+      { "id": "n-b", "kind": "action", "op": "log", "label": "B", "message": "B", "position": { "x": 400, "y": 0 } },
+      { "id": "n-c", "kind": "action", "op": "log", "label": "C", "message": "C", "position": { "x": 400, "y": 100 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n-door", "to": "n-d" },
+      { "id": "e-open", "from": "n-d", "to": "n-a" },
+      { "id": "e-g1", "from": "n-d", "to": "n-b", "guard": "n >= 3" },
+      { "id": "e-g2", "from": "n-d", "to": "n-c", "guard": "n >= 10" }
+    ]
+  },
+  "entryNodeId": "n-door",
+  "payload": { "n": 5 },
+  "expect": {
+    "status": "done",
+    "vars": { "n": 5 },
+    "result": "",
+    "visited": ["n-door", "n-d", "n-b", "n-b"]
+  }
+}

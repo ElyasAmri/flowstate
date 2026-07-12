@@ -1,0 +1,19 @@
+[package]
+name = "flowstate-server"
+version = "0.1.0"
+edition = "2021"
+description = "Flowstate runtime service: the headless flow engine (Phase 1)"
+license = "MIT"
+
+[lib]
+name = "flowstate_server"
+
+[[bin]]
+name = "flowstate-server"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }

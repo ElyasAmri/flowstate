@@ -1,0 +1,34 @@
+{
+  "name": "human gate: unanswered run stays awaiting with a templated pending prompt",
+  "description": "With no scripted gate answers the run must remain suspended: status awaiting, pending on the gate node, prompt templated from the node description.",
+  "flow": {
+    "id": "gate",
+    "title": "Gate",
+    "nodes": [
+      { "id": "n-door", "kind": "channel", "label": "Door", "channelId": "ch-app", "position": { "x": 0, "y": 0 } },
+      { "id": "n-agent", "kind": "agent", "label": "Assess", "agentRef": "assessor", "prompt": "Assess {{proof}}", "position": { "x": 200, "y": 0 } },
+      { "id": "n-gate", "kind": "channel", "label": "Bureaucrat desk", "channelId": "ch-desk", "description": "Review case for {{applicant}}", "position": { "x": 400, "y": 0 } },
+      { "id": "n-issue", "kind": "action", "op": "log", "label": "Issue", "message": "issued", "position": { "x": 600, "y": -100 } },
+      { "id": "n-reject", "kind": "action", "op": "log", "label": "Reject", "message": "rejected", "position": { "x": 600, "y": 100 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n-door", "to": "n-agent" },
+      { "id": "e2", "from": "n-agent", "to": "n-gate", "set": [ { "var": "addr_verdict", "expr": "outcome.verdict" } ] },
+      { "id": "e-app", "from": "n-gate", "to": "n-issue", "guard": "outcome.verdict == \"approve\"", "set": [ { "var": "outcome", "expr": "'issued'" } ] },
+      { "id": "e-rej", "from": "n-gate", "to": "n-reject", "set": [ { "var": "outcome", "expr": "'rejected'" } ] }
+    ]
+  },
+  "entryNodeId": "n-door",
+  "payload": { "applicant": "Ahmad", "proof": "P.O. Box lease" },
+  "agent": [
+    { "text": "hmm\nVERDICT: ambiguous" }
+  ],
+  "expect": {
+    "status": "awaiting",
+    "vars": { "applicant": "Ahmad", "proof": "P.O. Box lease", "addr_verdict": "ambiguous" },
+    "result": "hmm\nVERDICT: ambiguous",
+    "visited": ["n-door", "n-agent", "n-gate"],
+    "pendingNodeId": "n-gate",
+    "pendingPrompt": "Review case for Ahmad"
+  }
+}

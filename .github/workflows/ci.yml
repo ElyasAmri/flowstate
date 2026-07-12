@@ -43,10 +43,20 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: app/src-tauri
+          workspaces: |
+            app/src-tauri
+            server
 
-      - name: Rust tests
+      - name: Rust tests (app)
         run: cargo test --manifest-path app/src-tauri/Cargo.toml
 
-      - name: Rust build
+      - name: Rust build (app)
         run: cargo build --manifest-path app/src-tauri/Cargo.toml
+
+      # The runtime service, including the golden vectors both engines share
+      # (spec/vectors/ — the TS side runs in the vitest step above).
+      - name: Rust tests (server)
+        run: cargo test --manifest-path server/Cargo.toml
+
+      - name: Rust build (server)
+        run: cargo build --manifest-path server/Cargo.toml

@@ -1,0 +1,25 @@
+{
+  "name": "citizen_message variable becomes the run result at finish (Arabic content)",
+  "description": "When the run finishes with a non-empty citizen_message variable, it becomes the citizen-facing result. Uses Arabic text to pin unicode handling in both engines.",
+  "flow": {
+    "id": "citizen-message",
+    "title": "Citizen message",
+    "nodes": [
+      { "id": "n-door", "kind": "channel", "label": "Door", "channelId": "ch-door", "position": { "x": 0, "y": 0 } },
+      { "id": "n-set", "kind": "action", "op": "set", "label": "Draft", "assignments": [ { "var": "citizen_message", "expr": "'مرحبا {شهادة}'" } ], "position": { "x": 200, "y": 0 } },
+      { "id": "n-out", "kind": "channel", "label": "Out", "channelId": "ch-door", "outcome": "issued", "position": { "x": 400, "y": 0 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n-door", "to": "n-set" },
+      { "id": "e2", "from": "n-set", "to": "n-out" }
+    ]
+  },
+  "entryNodeId": "n-door",
+  "payload": {},
+  "expect": {
+    "status": "done",
+    "vars": { "citizen_message": "مرحبا {شهادة}" },
+    "result": "مرحبا {شهادة}",
+    "visited": ["n-door", "n-set", "n-out", "n-out"]
+  }
+}

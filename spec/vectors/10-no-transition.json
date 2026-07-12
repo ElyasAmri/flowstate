@@ -1,0 +1,28 @@
+{
+  "name": "error: no transition matched",
+  "description": "A node whose out-edges are all guarded, with every guard false, fails the run with the exact no-transition error.",
+  "flow": {
+    "id": "no-transition",
+    "title": "No transition",
+    "nodes": [
+      { "id": "n-door", "kind": "channel", "label": "Door", "channelId": "ch-door", "position": { "x": 0, "y": 0 } },
+      { "id": "n-d", "kind": "decision", "label": "Branch", "position": { "x": 200, "y": 0 } },
+      { "id": "n-a", "kind": "action", "op": "log", "label": "A", "message": "A", "position": { "x": 400, "y": -100 } },
+      { "id": "n-b", "kind": "action", "op": "log", "label": "B", "message": "B", "position": { "x": 400, "y": 100 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n-door", "to": "n-d" },
+      { "id": "e-a", "from": "n-d", "to": "n-a", "guard": "n > 10" },
+      { "id": "e-b", "from": "n-d", "to": "n-b", "guard": "n > 20" }
+    ]
+  },
+  "entryNodeId": "n-door",
+  "payload": { "n": 5 },
+  "expect": {
+    "status": "error",
+    "error": "node n-d: no transition matched",
+    "vars": { "n": 5 },
+    "result": "",
+    "visited": ["n-door", "n-d"]
+  }
+}

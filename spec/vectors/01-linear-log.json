@@ -1,0 +1,28 @@
+{
+  "name": "linear spine: door -> templated log -> terminal channel",
+  "description": "The simplest complete run. Exercises payload seeding, {{var}} templating in a log action, outcome.text read by an edge set, string-literal assignment, and the terminal double trace entry (label + done).",
+  "flow": {
+    "id": "lin",
+    "title": "Linear",
+    "nodes": [
+      { "id": "n-door", "kind": "channel", "label": "Door", "channelId": "ch-door", "position": { "x": 0, "y": 0 } },
+      { "id": "n-log", "kind": "action", "op": "log", "label": "Log hello", "message": "Hello {{name}}", "position": { "x": 200, "y": 0 } },
+      { "id": "n-out", "kind": "channel", "label": "Out", "channelId": "ch-door", "outcome": "issued", "position": { "x": 400, "y": 0 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n-door", "to": "n-log" },
+      { "id": "e2", "from": "n-log", "to": "n-out", "set": [
+        { "var": "message", "expr": "outcome.text" },
+        { "var": "outcome", "expr": "\"issued\"" }
+      ] }
+    ]
+  },
+  "entryNodeId": "n-door",
+  "payload": { "name": "Amal" },
+  "expect": {
+    "status": "done",
+    "vars": { "name": "Amal", "message": "Hello Amal", "outcome": "issued" },
+    "result": "",
+    "visited": ["n-door", "n-log", "n-out", "n-out"]
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "error: edge to a nonexistent node",
+  "description": "Advancing onto a node id that is not in the flow fails the run with the exact missing-node error.",
+  "flow": {
+    "id": "dangling",
+    "title": "Dangling",
+    "nodes": [
+      { "id": "n-door", "kind": "channel", "label": "Door", "channelId": "ch-door", "position": { "x": 0, "y": 0 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n-door", "to": "n-ghost" }
+    ]
+  },
+  "entryNodeId": "n-door",
+  "payload": {},
+  "expect": {
+    "status": "error",
+    "error": "node n-ghost does not exist",
+    "vars": {},
+    "result": "",
+    "visited": ["n-door"]
+  }
+}
