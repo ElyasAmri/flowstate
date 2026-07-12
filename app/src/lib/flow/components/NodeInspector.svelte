@@ -163,6 +163,26 @@
         </label>
       {/if}
 
+      <!-- timer: how long the run parks at this node -->
+      {#if node.kind === "timer"}
+        <label class="block space-y-1 text-sm">
+          <span class="text-zinc-500">Wait (seconds)</span>
+          <input
+            type="number"
+            min="0"
+            placeholder="0"
+            class="w-full rounded-md border border-black/10 bg-transparent px-2 py-1.5 font-mono text-xs dark:border-white/10"
+            value={node.waitSeconds ?? ""}
+            oninput={(e) => {
+              const n = Number(e.currentTarget.value);
+              editor.updateNode(node.id, {
+                waitSeconds: Number.isFinite(n) && e.currentTarget.value !== "" ? n : undefined,
+              });
+            }}
+          />
+        </label>
+      {/if}
+
       <!-- action: a deterministic operation + its parameters -->
       {#if node.kind === "action"}
         <label class="block space-y-1 text-sm">

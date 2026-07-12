@@ -25,6 +25,7 @@ fn registry() -> BackendRegistry {
         api_key_env: None,
         max_tokens: None,
         timeout_secs: None,
+        max_attempts: None,
         reply: Some("hmm\nVERDICT: ambiguous".to_string()),
     };
     [("assessor".to_string(), assessor)].into()
@@ -244,6 +245,7 @@ async fn a_clean_case_runs_straight_through() {
             api_key_env: None,
             max_tokens: None,
             timeout_secs: None,
+            max_attempts: None,
             reply: Some("clear\nVERDICT: approve".to_string()),
         },
     );
@@ -266,6 +268,172 @@ async fn a_clean_case_runs_straight_through() {
     .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(case["status"], "awaiting_human");
+
+    cleanup(&db);
+}
+
+/// A flow that parks at a 0-second timer between door and outcome.
+fn timer_flow() -> Value {
+    json!({
+        "id": "timed",
+        "title": "Timed",
+        "nodes": [
+            { "id": "n-door", "kind": "channel", "label": "Door", "channelId": "ch-app", "position": { "x": 0, "y": 0 } },
+            { "id": "n-wait", "kind": "timer", "label": "Cooling-off", "waitSeconds": 0, "position": { "x": 200, "y": 0 } },
+            { "id": "n-out", "kind": "action", "op": "log", "label": "Issue", "message": "issued", "position": { "x": 400, "y": 0 } }
+        ],
+        "edges": [
+            { "id": "e1", "from": "n-door", "to": "n-wait" },
+            { "id": "e2", "from": "n-wait", "to": "n-out", "set": [ { "var": "outcome", "expr": "'issued'" } ] }
+        ]
+    })
+}
+
+#[tokio::test]
+async fn timer_parks_the_run_and_fires_after_a_restart() {
+    let db = temp_db();
+
+    // Boot 1: submit; the run parks at the timer (case stays "running").
+    let core = Arc::new(Core::open(&db, registry(), None).unwrap());
+    let api = app(core);
+    call(&api, "PUT", "/api/channels/ch-app", Some(ui_channel("ch-app", "App"))).await;
+    let (s, _) = call(&api, "PUT", "/api/flows/timed", Some(timer_flow())).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, case) = call(
+        &api,
+        "POST",
+        "/api/flows/timed/doors/n-door/submit",
+        Some(json!({ "payload": { "fine_id": "F-1" } })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "submit failed: {case}");
+    assert_eq!(case["status"], "running", "parked run reads as processing");
+    let reference = case["referenceNo"].as_str().unwrap().to_string();
+    let run_id = case["runId"].as_str().unwrap().to_string();
+
+    // Restart before the scheduler ever fired the timer.
+    drop(api);
+    let core = Arc::new(Core::open(&db, registry(), None).unwrap());
+    let api = app(core.clone());
+
+    // The due timer survived; one sweep fires it, a second finds nothing.
+    let fired = core.fire_due_timers().unwrap();
+    assert_eq!(fired, 1, "the parked timer must fire after restart");
+    assert_eq!(core.fire_due_timers().unwrap(), 0, "firing is idempotent");
+
+    let (s, case) = call(&api, "GET", &format!("/api/cases/{reference}"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(case["status"], "done");
+    assert_eq!(case["outcome"], "issued");
+
+    // The audit records the park and the wake, and the chain still verifies.
+    let (_, audit) = call(&api, "GET", &format!("/api/runs/{run_id}/audit"), None).await;
+    assert_eq!(audit["chainValid"], true);
+    let kinds: Vec<&str> = audit["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"timer_started"));
+    assert!(kinds.contains(&"timer_fired"));
+    assert_eq!(kinds.last(), Some(&"run_finished"));
+
+    cleanup(&db);
+}
+
+#[tokio::test]
+async fn an_interrupted_resolution_is_recovered_at_startup() {
+    let db = temp_db();
+
+    // Suspend a case at the gate.
+    let core = Arc::new(Core::open(&db, registry(), None).unwrap());
+    let api = app(core);
+    call(&api, "PUT", "/api/channels/ch-app", Some(ui_channel("ch-app", "App"))).await;
+    call(&api, "PUT", "/api/channels/ch-desk", Some(ui_channel("ch-desk", "Desk"))).await;
+    call(&api, "PUT", "/api/flows/gate", Some(gate_flow())).await;
+    let (_, case) = call(
+        &api,
+        "POST",
+        "/api/flows/gate/doors/n-door/submit",
+        Some(json!({ "payload": { "applicant": "Noor", "proof": "lease" } })),
+    )
+    .await;
+    assert_eq!(case["status"], "awaiting_human");
+    let reference = case["referenceNo"].as_str().unwrap().to_string();
+    let task_id = case["pendingTask"]["id"].as_str().unwrap().to_string();
+    drop(api);
+
+    // Simulate the crash window: the resolve's reserve committed (task marked
+    // resolved) but the process died before applying it to the run.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let reserved =
+            flowstate_server::store::resolve_task(&conn, &task_id, "approve", Some("rana"))
+                .unwrap();
+        assert!(reserved);
+    }
+
+    // Boot 2: recovery applies the orphaned decision.
+    let core = Arc::new(Core::open(&db, registry(), None).unwrap());
+    let recovered = core.recover().unwrap();
+    assert_eq!(recovered, 1, "the orphaned resolution must be applied");
+    assert_eq!(core.recover().unwrap(), 0, "recovery is idempotent");
+
+    let api = app(core);
+    let (_, case) = call(&api, "GET", &format!("/api/cases/{reference}"), None).await;
+    assert_eq!(case["status"], "done");
+    assert_eq!(case["outcome"], "issued");
+    // The recovered decision is attributed in the audit trail.
+    let run_id = case["runId"].as_str().unwrap();
+    let (_, audit) = call(&api, "GET", &format!("/api/runs/{run_id}/audit"), None).await;
+    assert_eq!(audit["chainValid"], true);
+    let resolved = audit["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "gate_resolved")
+        .expect("gate_resolved event");
+    assert_eq!(resolved["detail"]["resolvedBy"], "rana");
+
+    cleanup(&db);
+}
+
+#[tokio::test]
+async fn concurrent_submits_all_land() {
+    let db = temp_db();
+    let core = Arc::new(Core::open(&db, registry(), None).unwrap());
+    let api = app(core);
+    call(&api, "PUT", "/api/channels/ch-app", Some(ui_channel("ch-app", "App"))).await;
+    call(&api, "PUT", "/api/channels/ch-desk", Some(ui_channel("ch-desk", "Desk"))).await;
+    call(&api, "PUT", "/api/flows/gate", Some(gate_flow())).await;
+
+    let handles: Vec<_> = (0..8)
+        .map(|i| {
+            let api = api.clone();
+            tokio::spawn(async move {
+                let (s, case) = call(
+                    &api,
+                    "POST",
+                    "/api/flows/gate/doors/n-door/submit",
+                    Some(json!({ "payload": { "applicant": format!("Applicant {i}"), "proof": "lease" } })),
+                )
+                .await;
+                assert_eq!(s, StatusCode::OK, "submit {i} failed: {case}");
+                case["referenceNo"].as_str().unwrap().to_string()
+            })
+        })
+        .collect();
+    let mut references = Vec::new();
+    for h in handles {
+        references.push(h.await.unwrap());
+    }
+    references.sort();
+    references.dedup();
+    assert_eq!(references.len(), 8, "every submit got a distinct reference");
+
+    let (_, tasks) = call(&api, "GET", "/api/tasks?status=open", None).await;
+    assert_eq!(tasks.as_array().unwrap().len(), 8, "one open task per case");
 
     cleanup(&db);
 }

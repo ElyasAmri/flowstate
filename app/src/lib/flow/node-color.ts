@@ -63,6 +63,9 @@ export function nodeColor(
       return "gray-light";
     case "decision":
       return "gray-dark";
+    case "timer":
+      // Deterministic internal waiting: same family as action.
+      return "gray-light";
     case "group":
       // A group's color is author-chosen; default to a calm neutral.
       return node.color ?? "gray-light";

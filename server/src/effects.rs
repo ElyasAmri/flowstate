@@ -32,6 +32,9 @@ pub struct Backend {
     pub max_tokens: Option<u32>,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    /// Total attempts for transient failures (timeout/connect/429/5xx).
+    #[serde(default)]
+    pub max_attempts: Option<u32>,
     /// kind = "static": the canned reply text.
     #[serde(default)]
     pub reply: Option<String>,
@@ -137,19 +140,65 @@ struct ChatMsg {
     content: Option<String>,
 }
 
-/// One OpenAI-compatible chat-completions call, with a hard timeout so a hung
-/// backend can never hang a run. (Bounded retries land with the M3 job queue,
-/// where a retry is a re-enqueued job rather than an inline loop.)
+/// A call failure, classified for retry: transient failures (timeout,
+/// connect, 429, 5xx) are retried with exponential backoff; permanent ones
+/// (4xx, malformed response) fail the call immediately.
+enum CallError {
+    Transient(String),
+    Permanent(String),
+}
+
+/// Run `f` up to `max_attempts` times, sleeping `base_delay * 2^n` between
+/// transient failures.
+fn retry_transient<T>(
+    max_attempts: u32,
+    base_delay: Duration,
+    mut f: impl FnMut() -> Result<T, CallError>,
+) -> Result<T, String> {
+    let mut attempt = 0u32;
+    loop {
+        match f() {
+            Ok(v) => return Ok(v),
+            Err(CallError::Permanent(e)) => return Err(e),
+            Err(CallError::Transient(e)) => {
+                attempt += 1;
+                if attempt >= max_attempts.max(1) {
+                    return Err(format!("{e} (after {attempt} attempts)"));
+                }
+                std::thread::sleep(base_delay * 2u32.pow(attempt - 1));
+            }
+        }
+    }
+}
+
+/// One OpenAI-compatible chat-completions call: hard timeout so a hung
+/// backend can never hang a run, bounded retries for transient failures.
 fn chat_completion(backend: &Backend, prompt: &str) -> Result<String, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(backend.timeout_secs.unwrap_or(60)))
+        .build()
+        .map_err(|e| format!("building http client: {e}"))?;
+    retry_transient(
+        backend.max_attempts.unwrap_or(3),
+        Duration::from_millis(500),
+        || chat_completion_once(&client, backend, prompt),
+    )
+}
+
+fn chat_completion_once(
+    client: &reqwest::blocking::Client,
+    backend: &Backend,
+    prompt: &str,
+) -> Result<String, CallError> {
     let base = backend
         .base_url
         .as_deref()
-        .ok_or_else(|| format!("backend {:?} has no base_url", backend.name))?;
+        .ok_or_else(|| CallError::Permanent(format!("backend {:?} has no base_url", backend.name)))?;
     let model = backend
         .model
         .as_deref()
-        .ok_or_else(|| format!("backend {:?} has no model", backend.name))?;
-    let key = resolve_key(backend)?;
+        .ok_or_else(|| CallError::Permanent(format!("backend {:?} has no model", backend.name)))?;
+    let key = resolve_key(backend).map_err(CallError::Permanent)?;
     let url = format!("{}/chat/completions", base.trim_end_matches('/'));
     let body = serde_json::json!({
         "model": model,
@@ -157,30 +206,78 @@ fn chat_completion(backend: &Backend, prompt: &str) -> Result<String, String> {
         "max_tokens": backend.max_tokens.unwrap_or(1024),
         "temperature": 0,
     });
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(backend.timeout_secs.unwrap_or(60)))
-        .build()
-        .map_err(|e| format!("building http client: {e}"))?;
-    let resp = client
-        .post(&url)
-        .bearer_auth(key)
-        .json(&body)
-        .send()
-        .map_err(|e| format!("backend {:?} request failed: {e}", backend.name))?;
-    if !resp.status().is_success() {
-        let code = resp.status();
+    let resp = client.post(&url).bearer_auth(key).json(&body).send().map_err(|e| {
+        // Network-level failures are worth retrying; builder misuse is not.
+        let msg = format!("backend {:?} request failed: {e}", backend.name);
+        if e.is_builder() {
+            CallError::Permanent(msg)
+        } else {
+            CallError::Transient(msg)
+        }
+    })?;
+    let status = resp.status();
+    if !status.is_success() {
         let detail = resp.text().unwrap_or_default();
-        return Err(format!("backend {:?} returned {code}: {detail}", backend.name));
+        let msg = format!("backend {:?} returned {status}: {detail}", backend.name);
+        return if status.is_server_error() || status.as_u16() == 429 {
+            Err(CallError::Transient(msg))
+        } else {
+            Err(CallError::Permanent(msg))
+        };
     }
-    let parsed: ChatResp = resp
-        .json()
-        .map_err(|e| format!("decoding backend {:?} response: {e}", backend.name))?;
+    let parsed: ChatResp = resp.json().map_err(|e| {
+        CallError::Permanent(format!("decoding backend {:?} response: {e}", backend.name))
+    })?;
     parsed
         .choices
         .into_iter()
         .next()
         .and_then(|c| c.message.content)
-        .ok_or_else(|| format!("backend {:?} response had no content", backend.name))
+        .ok_or_else(|| {
+            CallError::Permanent(format!("backend {:?} response had no content", backend.name))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_recovers_from_transient_failures() {
+        let mut calls = 0;
+        let out = retry_transient(3, Duration::ZERO, || {
+            calls += 1;
+            if calls < 3 {
+                Err(CallError::Transient("flaky".to_string()))
+            } else {
+                Ok("ok")
+            }
+        });
+        assert_eq!(out, Ok("ok"));
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn retry_gives_up_after_max_attempts() {
+        let mut calls = 0;
+        let out: Result<(), String> = retry_transient(3, Duration::ZERO, || {
+            calls += 1;
+            Err(CallError::Transient("down".to_string()))
+        });
+        assert_eq!(out, Err("down (after 3 attempts)".to_string()));
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn permanent_failures_do_not_retry() {
+        let mut calls = 0;
+        let out: Result<(), String> = retry_transient(3, Duration::ZERO, || {
+            calls += 1;
+            Err(CallError::Permanent("bad request".to_string()))
+        });
+        assert_eq!(out, Err("bad request".to_string()));
+        assert_eq!(calls, 1);
+    }
 }
 
 /// Resolve a backend's API key: inline, else the named environment variable.

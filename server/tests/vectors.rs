@@ -31,6 +31,14 @@ struct Expect {
     visited: Vec<String>,
     pending_node_id: Option<String>,
     pending_prompt: Option<String>,
+    pending_timer: Option<ExpectTimer>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExpectTimer {
+    node_id: String,
+    seconds: f64,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +52,8 @@ struct Vector {
     shell: Option<Vec<ShellScript>>,
     agent: Option<Vec<AgentScript>>,
     gates: Option<Vec<String>>,
+    /// Max timer resumes (absent: resume every timer immediately).
+    timers: Option<u32>,
     expect: Expect,
 }
 
@@ -122,9 +132,17 @@ fn run_vector(file: &str, v: Vector) {
         &v.payload.unwrap_or_default(),
     );
     let mut gates: VecDeque<String> = v.gates.unwrap_or_default().into();
-    while run.status == RunStatus::Awaiting {
-        let Some(gate) = gates.pop_front() else { break };
-        run.resolve(&mut fx, ctx.as_ref(), &gate);
+    let mut timer_budget = v.timers.unwrap_or(u32::MAX);
+    loop {
+        if run.status == RunStatus::Awaiting && !gates.is_empty() {
+            let gate = gates.pop_front().unwrap();
+            run.resolve(&mut fx, ctx.as_ref(), &gate);
+        } else if run.status == RunStatus::Waiting && timer_budget > 0 {
+            timer_budget -= 1;
+            run.resume_timer(&mut fx, ctx.as_ref());
+        } else {
+            break;
+        }
     }
 
     assert_eq!(
@@ -167,6 +185,13 @@ fn run_vector(file: &str, v: Vector) {
         if let Some(prompt) = &v.expect.pending_prompt {
             assert_eq!(&pending.prompt, prompt, "{file}: pending prompt");
         }
+    }
+    if let Some(want) = &v.expect.pending_timer {
+        let timer = run.pending_timer.as_ref().unwrap_or_else(|| {
+            panic!("{file}: expected pending timer {}, but none", want.node_id)
+        });
+        assert_eq!(&timer.node_id, &want.node_id, "{file}: pending timer node");
+        assert_eq!(timer.seconds, want.seconds, "{file}: pending timer seconds");
     }
 
     assert!(

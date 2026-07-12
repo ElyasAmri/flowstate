@@ -67,6 +67,17 @@ CREATE TABLE IF NOT EXISTS human_tasks (
   created_at   TEXT NOT NULL DEFAULT (datetime('now')),
   resolved_at  TEXT
 );
+CREATE TABLE IF NOT EXISTS timers (
+  id          TEXT PRIMARY KEY,
+  run_id      TEXT NOT NULL REFERENCES runs(id),
+  case_id     TEXT NOT NULL REFERENCES cases(id),
+  node_id     TEXT NOT NULL,
+  seconds     REAL NOT NULL,
+  due_at      TEXT NOT NULL,
+  fired       INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_timers_due ON timers(fired, due_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON human_tasks(status);
 CREATE INDEX IF NOT EXISTS idx_cases_reference ON cases(reference_no);
 ";
@@ -335,6 +346,7 @@ pub struct TaskRow {
     pub status: String,
     pub assignee: Option<String>,
     pub decision: Option<String>,
+    pub resolved_by: Option<String>,
     pub created_at: String,
 }
 
@@ -349,12 +361,12 @@ fn task_from_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
         status: r.get(6)?,
         assignee: r.get(7)?,
         decision: r.get(8)?,
-        created_at: r.get(9)?,
+        resolved_by: r.get(9)?,
+        created_at: r.get(10)?,
     })
 }
 
-const TASK_COLS: &str =
-    "id, run_id, case_id, node_id, label, prompt, status, assignee, decision, created_at";
+const TASK_COLS: &str = "id, run_id, case_id, node_id, label, prompt, status, assignee, decision, resolved_by, created_at";
 
 pub fn create_task(
     conn: &Connection,
@@ -401,6 +413,83 @@ pub fn open_task_for_case(conn: &Connection, case_id: &str) -> Result<Option<Tas
         task_from_row,
     )
     .optional()
+}
+
+// --- timers ------------------------------------------------------------------------
+
+pub struct TimerRow {
+    pub id: String,
+    pub run_id: String,
+    pub case_id: String,
+    pub node_id: String,
+    pub seconds: f64,
+}
+
+pub fn create_timer(
+    conn: &Connection,
+    id: &str,
+    run_id: &str,
+    case_id: &str,
+    node_id: &str,
+    seconds: f64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO timers (id, run_id, case_id, node_id, seconds, due_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, datetime('now', ?6))",
+        params![id, run_id, case_id, node_id, seconds, format!("+{seconds} seconds")],
+    )?;
+    Ok(())
+}
+
+pub fn due_timers(conn: &Connection) -> Result<Vec<TimerRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, run_id, case_id, node_id, seconds FROM timers
+         WHERE fired = 0 AND due_at <= datetime('now') ORDER BY due_at",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(TimerRow {
+            id: r.get(0)?,
+            run_id: r.get(1)?,
+            case_id: r.get(2)?,
+            node_id: r.get(3)?,
+            seconds: r.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Mark a timer fired. Returns false when it already fired — the wake is not
+/// applied twice.
+pub fn mark_timer_fired(conn: &Connection, id: &str) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE timers SET fired = 1 WHERE id = ?1 AND fired = 0",
+        params![id],
+    )?;
+    Ok(n == 1)
+}
+
+/// Resolved tasks whose run is still suspended at that gate: the crash window
+/// between a resolve's reserve and its final write. Newest per run wins; runs
+/// with a newer open/claimed task are excluded (the flow moved on and gated
+/// again).
+pub fn orphaned_resolutions(conn: &Connection) -> Result<Vec<TaskRow>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {TASK_COLS} FROM human_tasks t
+         WHERE t.status = 'resolved'
+           AND t.decision IS NOT NULL
+           AND EXISTS (
+             SELECT 1 FROM runs r
+             WHERE r.id = t.run_id AND r.status = 'awaiting'
+               AND r.current_node = t.node_id
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM human_tasks o
+             WHERE o.run_id = t.run_id AND o.status IN ('open', 'claimed')
+           )
+         ORDER BY t.created_at DESC"
+    ))?;
+    let rows = stmt.query_map([], task_from_row)?;
+    rows.collect()
 }
 
 /// Claim an open task. Returns false when it was not open (already claimed or

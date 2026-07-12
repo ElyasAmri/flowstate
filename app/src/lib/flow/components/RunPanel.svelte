@@ -161,13 +161,28 @@
     idle: "Ready",
     running: "Running…",
     awaiting: "Waiting for you",
+    waiting: "Waiting (timer)",
     done: "Done",
     error: "Error",
   };
 
+  // Timer nodes park the run; in the studio simulation the wait is not real
+  // (the runtime service waits the actual duration). Resume after one step
+  // delay so the pause is visible on the canvas, then move on.
+  $effect(() => {
+    if (run?.status !== "waiting") return;
+    const r = run;
+    const t = setTimeout(() => void r.resumeTimer(), Math.max(r.stepDelay, 300));
+    return () => clearTimeout(t);
+  });
+
   /** True while the run is in-flight and we can hide the expanded panel. */
   const liveRunning = $derived(
-    run !== null && (run.status === "running" || run.status === "done" || run.status === "error"),
+    run !== null &&
+      (run.status === "running" ||
+        run.status === "waiting" ||
+        run.status === "done" ||
+        run.status === "error"),
   );
 
   /** Collapse to the mini-bar on demand. The panel is a side drawer, so the

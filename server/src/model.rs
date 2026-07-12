@@ -60,6 +60,9 @@ pub struct FlowNode {
     pub send_to: Option<String>,
     #[serde(default)]
     pub assignments: Option<Vec<VarAssignment>>,
+    /// `timer`: how long the run parks at this node, in seconds.
+    #[serde(default)]
+    pub wait_seconds: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

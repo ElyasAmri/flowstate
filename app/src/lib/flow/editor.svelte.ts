@@ -59,6 +59,8 @@ function defaultLabel(kind: NodeKind): string {
       return "New action";
     case "decision":
       return "New decision";
+    case "timer":
+      return "New timer";
     case "group":
       return "New group";
   }

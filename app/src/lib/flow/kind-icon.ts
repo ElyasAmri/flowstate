@@ -18,6 +18,8 @@ export const kindIconPath: Record<IconKey, string> = {
   action: '<path d="M13 2L4 14h7l-1 8 9-12h-7z" />',
   // decision: a diamond -- a branch point.
   decision: '<path d="M12 3l9 9-9 9-9-9z" />',
+  // timer: a clock -- the run parks here until the duration elapses.
+  timer: '<circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" />',
   // group: stacked rows -- a container that stacks member nodes vertically.
   group:
     '<rect x="4" y="4" width="16" height="5" rx="1.5" /><rect x="4" y="11" width="16" height="5" rx="1.5" /><path d="M7 19h10" />',

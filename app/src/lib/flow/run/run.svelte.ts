@@ -29,7 +29,13 @@ export interface RunContext {
   resolveFlow(flowId: string): FlowDefinition | null;
 }
 
-export type RunStatus = "idle" | "running" | "awaiting" | "done" | "error";
+export type RunStatus =
+  | "idle"
+  | "running"
+  | "awaiting" // suspended at a human gate (resolve() resumes)
+  | "waiting" // parked at a timer node (resumeTimer() resumes)
+  | "done"
+  | "error";
 
 /** One executed step, for the run trace shown in the UI. */
 export interface TraceEntry {
@@ -67,6 +73,10 @@ export class FlowRun {
   pending = $state<{ nodeId: string; label: string; prompt: string } | null>(
     null,
   );
+  /** Set while `status === "waiting"`: the timer node the run is parked at.
+   *  The host decides how the wait passes: the server parks the run durably
+   *  until `waitSeconds` elapses; the in-app simulation resumes immediately. */
+  pendingTimer = $state<{ nodeId: string; seconds: number } | null>(null);
   /** The citizen-facing result once done (the last drafted message, if any). */
   result = $state<string>("");
   error = $state<string>("");
@@ -122,6 +132,7 @@ export class FlowRun {
     this.result = "";
     this.error = "";
     this.pending = null;
+    this.pendingTimer = null;
     this.activeEdgeId = null;
     this.currentId = entryId;
     this.entryId = entryId;
@@ -143,6 +154,19 @@ export class FlowRun {
       verdict === "approve" ? "Approved by operator" : "Rejected by operator",
     );
     this.advance(node, { verdict });
+    await this.loop();
+  }
+
+  /** Resume a run parked at a timer node (the host decides when: the server
+   *  waits the real duration; the in-app simulation resumes immediately). */
+  async resumeTimer(): Promise<void> {
+    if (this.status !== "waiting" || !this.pendingTimer) return;
+    const node = this.byId.get(this.pendingTimer.nodeId);
+    this.pendingTimer = null;
+    this.status = "running";
+    if (!node) return;
+    this.log(node, "timer elapsed");
+    this.advance(node, {});
     await this.loop();
   }
 
@@ -198,6 +222,14 @@ export class FlowRun {
       case "decision":
         this.log(node, "decision (branch on data)");
         return {};
+      case "timer": {
+        // Park the run: the host resumes it via resumeTimer() (null = suspended).
+        const seconds = node.waitSeconds ?? 0;
+        this.status = "waiting";
+        this.pendingTimer = { nodeId: node.id, seconds };
+        this.log(node, `waiting ${seconds}s`);
+        return null;
+      }
       case "channel":
         return await this.executeChannel(node);
       case "group":

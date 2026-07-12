@@ -32,6 +32,8 @@ interface Vector {
   shell?: ShellScript[];
   agent?: AgentScript[];
   gates?: ("approve" | "reject")[];
+  /** Max timer resumes (absent: resume every timer immediately). */
+  timers?: number;
   expect: {
     status: string;
     error?: string;
@@ -40,6 +42,7 @@ interface Vector {
     visited: string[];
     pendingNodeId?: string;
     pendingPrompt?: string;
+    pendingTimer?: { nodeId: string; seconds: number };
   };
 }
 
@@ -96,8 +99,16 @@ describe("golden vectors (TS engine)", () => {
       run.stepDelay = 0;
       await run.start(vector.entryNodeId, vector.payload ?? {});
       const gates = [...(vector.gates ?? [])];
-      while (run.status === "awaiting" && gates.length) {
-        await run.resolve(gates.shift()!);
+      let timerBudget = vector.timers ?? Infinity;
+      for (;;) {
+        if (run.status === "awaiting" && gates.length) {
+          await run.resolve(gates.shift()!);
+        } else if (run.status === "waiting" && timerBudget > 0) {
+          timerBudget--;
+          await run.resumeTimer();
+        } else {
+          break;
+        }
       }
 
       expect(run.status).toBe(vector.expect.status);
@@ -110,6 +121,8 @@ describe("golden vectors (TS engine)", () => {
         expect(run.pending?.nodeId).toBe(vector.expect.pendingNodeId);
       if (vector.expect.pendingPrompt !== undefined)
         expect(run.pending?.prompt).toBe(vector.expect.pendingPrompt);
+      if (vector.expect.pendingTimer !== undefined)
+        expect({ ...run.pendingTimer }).toEqual(vector.expect.pendingTimer);
       // Every scripted effect and gate answer must have been consumed.
       expect(shell).toHaveLength(0);
       expect(agent).toHaveLength(0);

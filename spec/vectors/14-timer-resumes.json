@@ -1,0 +1,25 @@
+{
+  "name": "timer node resumes and the run completes",
+  "description": "Resuming a parked timer continues along the timer node's out-edge. The timer node appears twice in the trace (waiting + elapsed). A timer with no waitSeconds defaults to 0 seconds.",
+  "flow": {
+    "id": "timer-resume",
+    "title": "Timer resume",
+    "nodes": [
+      { "id": "n-door", "kind": "channel", "label": "Door", "channelId": "ch-door", "position": { "x": 0, "y": 0 } },
+      { "id": "n-timer", "kind": "timer", "label": "Cooling-off", "position": { "x": 200, "y": 0 } },
+      { "id": "n-out", "kind": "channel", "label": "Out", "channelId": "ch-door", "outcome": "issued", "position": { "x": 400, "y": 0 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n-door", "to": "n-timer" },
+      { "id": "e2", "from": "n-timer", "to": "n-out", "set": [ { "var": "outcome", "expr": "'issued'" } ] }
+    ]
+  },
+  "entryNodeId": "n-door",
+  "payload": {},
+  "expect": {
+    "status": "done",
+    "vars": { "outcome": "issued" },
+    "result": "",
+    "visited": ["n-door", "n-timer", "n-timer", "n-out", "n-out"]
+  }
+}

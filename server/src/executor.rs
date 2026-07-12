@@ -15,7 +15,7 @@
 //! M3 job queue (re-runnable jobs, Postgres SKIP LOCKED) closes that window.
 
 use crate::effects::{AgentCall, BackendRegistry, ServerEffects};
-use crate::engine::{FlowRun, Pending, RunContext, RunStatus};
+use crate::engine::{FlowRun, Pending, PendingTimer, RunContext, RunStatus};
 use crate::model::{ChannelDefinition, FlowDefinition, Value};
 use crate::store;
 use rusqlite::Connection;
@@ -319,6 +319,22 @@ impl Core {
             (task, run)
         };
 
+        self.apply_resolution(&task, &run, decision, resolved_by)?;
+        let reference = store::case_reference(&self.lock(), &task.case_id)?
+            .ok_or_else(|| CoreError::Internal("case vanished".to_string()))?;
+        self.case_by_reference(&reference)
+    }
+
+    /// The apply half of a resolve: resume the suspended run and persist the
+    /// segment. Also used by `recover()` to finish resolutions whose process
+    /// crashed between the reserve and this write.
+    fn apply_resolution(
+        &self,
+        task: &store::TaskRow,
+        run: &store::RunRow,
+        decision: &str,
+        resolved_by: Option<&str>,
+    ) -> CoreResult<()> {
         // Execute (no lock): rebuild the suspended run and resume it.
         let flow = self.get_flow(&run.flow_id)?;
         let ctx = self.run_context()?;
@@ -338,32 +354,123 @@ impl Core {
         engine.resolve(&mut effects, Some(&ctx), decision);
 
         // Write phase: continue the event chain and persist the new segment.
-        {
-            let mut guard = self.lock();
-            let tx = guard.transaction().map_err(CoreError::from)?;
-            let prev = store::last_event_hash(&tx, &run.id)?.unwrap_or_default();
-            let mut writer = EventWriter {
-                run_id: run.id.clone(),
-                seq: run.event_count,
-                prev,
-            };
-            writer.append(
-                &tx,
-                "gate_resolved",
-                Some(&task.node_id),
-                serde_json::json!({
-                    "taskId": task_id,
-                    "decision": decision,
-                    "resolvedBy": resolved_by,
-                }),
-            )?;
-            persist_segment(&tx, &mut writer, &task.case_id, &engine, effects.calls)?;
-            save_snapshot(&tx, &run.id, &task.case_id, &engine, writer.seq)?;
-            tx.commit().map_err(CoreError::from)?;
+        let mut guard = self.lock();
+        let tx = guard.transaction().map_err(CoreError::from)?;
+        let prev = store::last_event_hash(&tx, &run.id)?.unwrap_or_default();
+        let mut writer = EventWriter {
+            run_id: run.id.clone(),
+            seq: run.event_count,
+            prev,
+        };
+        writer.append(
+            &tx,
+            "gate_resolved",
+            Some(&task.node_id),
+            serde_json::json!({
+                "taskId": task.id,
+                "decision": decision,
+                "resolvedBy": resolved_by,
+            }),
+        )?;
+        persist_segment(&tx, &mut writer, &task.case_id, &engine, effects.calls)?;
+        save_snapshot(&tx, &run.id, &task.case_id, &engine, writer.seq)?;
+        tx.commit().map_err(CoreError::from)?;
+        Ok(())
+    }
+
+    /// Fire every due timer: resume each parked run and persist its next
+    /// segment. Crash-safe: the timer stays unfired until the resume commits,
+    /// so a crash mid-fire re-fires it after restart. Returns the fired count.
+    pub fn fire_due_timers(&self) -> CoreResult<usize> {
+        let due = store::due_timers(&self.lock())?;
+        let mut fired = 0;
+        for timer in due {
+            match self.fire_timer(&timer) {
+                Ok(true) => fired += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    // One broken timer must not starve the rest.
+                    eprintln!("timer {} failed: {e:?}", timer.id);
+                }
+            }
         }
-        let reference = store::case_reference(&self.lock(), &task.case_id)?
-            .ok_or_else(|| CoreError::Internal("case vanished".to_string()))?;
-        self.case_by_reference(&reference)
+        Ok(fired)
+    }
+
+    fn fire_timer(&self, timer: &store::TimerRow) -> CoreResult<bool> {
+        // Read phase: the run must still be parked at this timer.
+        let Some(run) = store::get_run(&self.lock(), &timer.run_id)? else {
+            return Ok(false);
+        };
+        if run.status != "waiting" {
+            return Ok(false);
+        }
+        let flow = self.get_flow(&run.flow_id)?;
+        let ctx = self.run_context()?;
+        let vars: BTreeMap<String, Value> = serde_json::from_str(&run.vars)?;
+        let mut engine = FlowRun::restore_timer(
+            flow,
+            Some(run.entry_node_id.clone()),
+            vars,
+            run.result.clone(),
+            PendingTimer {
+                node_id: timer.node_id.clone(),
+                seconds: timer.seconds,
+            },
+        );
+        let mut effects = ServerEffects::new(&self.backends);
+        engine.resume_timer(&mut effects, Some(&ctx));
+
+        // Write phase: marking the timer fired is part of the same
+        // transaction as the segment — all-or-nothing.
+        let mut guard = self.lock();
+        let tx = guard.transaction().map_err(CoreError::from)?;
+        if !store::mark_timer_fired(&tx, &timer.id)? {
+            return Ok(false); // another firing won; drop our work
+        }
+        let prev = store::last_event_hash(&tx, &run.id)?.unwrap_or_default();
+        let mut writer = EventWriter {
+            run_id: run.id.clone(),
+            seq: run.event_count,
+            prev,
+        };
+        writer.append(
+            &tx,
+            "timer_fired",
+            Some(&timer.node_id),
+            serde_json::json!({ "timerId": timer.id, "seconds": timer.seconds }),
+        )?;
+        persist_segment(&tx, &mut writer, &timer.case_id, &engine, effects.calls)?;
+        save_snapshot(&tx, &run.id, &timer.case_id, &engine, writer.seq)?;
+        tx.commit().map_err(CoreError::from)?;
+        Ok(true)
+    }
+
+    /// Startup recovery: finish work that was acknowledged but interrupted —
+    /// resolutions whose reserve committed but whose apply never ran. (Due
+    /// timers need no special-casing here; the scheduler re-fires them.)
+    pub fn recover(&self) -> CoreResult<usize> {
+        let orphans = store::orphaned_resolutions(&self.lock())?;
+        let mut recovered = 0;
+        let mut seen_runs = std::collections::BTreeSet::new();
+        for task in orphans {
+            // Newest-first ordering: only the latest resolution per run applies.
+            if !seen_runs.insert(task.run_id.clone()) {
+                continue;
+            }
+            let Some(run) = store::get_run(&self.lock(), &task.run_id)? else {
+                continue;
+            };
+            if run.status != "awaiting" {
+                continue;
+            }
+            let Some(decision) = task.decision.clone() else {
+                continue;
+            };
+            self.apply_resolution(&task, &run, &decision, task.resolved_by.as_deref())?;
+            recovered += 1;
+        }
+        Ok(recovered)
     }
 
     // --- reads ----------------------------------------------------------------------
@@ -521,6 +628,27 @@ fn persist_segment(
                 }),
             )?;
         }
+        RunStatus::Waiting => {
+            let timer = engine
+                .pending_timer
+                .as_ref()
+                .ok_or_else(|| CoreError::Internal("waiting with no pending timer".into()))?;
+            let timer_id = Uuid::new_v4().to_string();
+            store::create_timer(
+                conn,
+                &timer_id,
+                &writer.run_id,
+                case_id,
+                &timer.node_id,
+                timer.seconds,
+            )?;
+            writer.append(
+                conn,
+                "timer_started",
+                Some(&timer.node_id),
+                serde_json::json!({ "timerId": timer_id, "seconds": timer.seconds }),
+            )?;
+        }
         RunStatus::Done => {
             writer.append(
                 conn,
@@ -557,6 +685,8 @@ fn save_snapshot(
 ) -> CoreResult<()> {
     let (run_status, case_status) = match engine.status {
         RunStatus::Awaiting => ("awaiting", "awaiting_human"),
+        // A parked run is still "processing" from the citizen's side.
+        RunStatus::Waiting => ("waiting", "running"),
         RunStatus::Done => ("done", "done"),
         RunStatus::Error => ("error", "failed"),
         RunStatus::Running | RunStatus::Idle => ("running", "running"),

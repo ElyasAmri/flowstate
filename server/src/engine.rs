@@ -32,7 +32,10 @@ pub struct RunContext {
 pub enum RunStatus {
     Idle,
     Running,
+    /// Suspended at a human gate (`resolve()` resumes).
     Awaiting,
+    /// Parked at a timer node (`resume_timer()` resumes).
+    Waiting,
     Done,
     Error,
 }
@@ -43,6 +46,7 @@ impl RunStatus {
             RunStatus::Idle => "idle",
             RunStatus::Running => "running",
             RunStatus::Awaiting => "awaiting",
+            RunStatus::Waiting => "waiting",
             RunStatus::Done => "done",
             RunStatus::Error => "error",
         }
@@ -65,6 +69,15 @@ pub struct Pending {
     pub node_id: String,
     pub label: String,
     pub prompt: String,
+}
+
+/// Set while `status == Waiting`: the timer node the run is parked at. The
+/// host decides how the wait passes (the server parks it durably until
+/// `seconds` elapse; the studio simulation resumes immediately).
+#[derive(Debug, Clone)]
+pub struct PendingTimer {
+    pub node_id: String,
+    pub seconds: f64,
 }
 
 /// Outcome of the immediately-executed node (what guards/sets read).
@@ -95,6 +108,7 @@ pub struct FlowRun {
     pub current_id: Option<String>,
     pub trace: Vec<TraceEntry>,
     pub pending: Option<Pending>,
+    pub pending_timer: Option<PendingTimer>,
     /// The citizen-facing result once done (the last drafted message, if any).
     pub result: String,
     pub error: String,
@@ -119,6 +133,7 @@ impl FlowRun {
             current_id: None,
             trace: Vec::new(),
             pending: None,
+            pending_timer: None,
             result: String::new(),
             error: String::new(),
             entry_id: None,
@@ -144,6 +159,25 @@ impl FlowRun {
         run.current_id = Some(pending.node_id.clone());
         run.pending = Some(pending);
         run.status = RunStatus::Awaiting;
+        run
+    }
+
+    /// Rebuild a run parked at a timer node from persisted state, so a
+    /// restarted process (or the scheduler) can `resume_timer()` it.
+    pub fn restore_timer(
+        flow: FlowDefinition,
+        entry_id: Option<String>,
+        vars: BTreeMap<String, Value>,
+        result: String,
+        timer: PendingTimer,
+    ) -> Self {
+        let mut run = FlowRun::new(flow);
+        run.vars = vars;
+        run.result = result;
+        run.entry_id = entry_id;
+        run.current_id = Some(timer.node_id.clone());
+        run.pending_timer = Some(timer);
+        run.status = RunStatus::Waiting;
         run
     }
 
@@ -214,6 +248,7 @@ impl FlowRun {
         self.result.clear();
         self.error.clear();
         self.pending = None;
+        self.pending_timer = None;
         self.current_id = Some(entry_id.to_string());
         self.entry_id = Some(entry_id.to_string());
         self.status = RunStatus::Running;
@@ -249,6 +284,23 @@ impl FlowRun {
         let mut outcome = Outcome::new();
         outcome.insert("verdict".to_string(), Value::Str(verdict.to_string()));
         self.advance(&node, &outcome);
+        self.run_loop(exec, ctx);
+    }
+
+    /// Resume a run parked at a timer node (the host decides when).
+    pub fn resume_timer<E: Effects>(&mut self, exec: &mut E, ctx: Option<&RunContext>) {
+        if self.status != RunStatus::Waiting {
+            return;
+        }
+        let Some(timer) = self.pending_timer.take() else {
+            return;
+        };
+        self.status = RunStatus::Running;
+        let Some(node) = self.by_id.get(&timer.node_id).cloned() else {
+            return;
+        };
+        self.log(&node, "timer elapsed");
+        self.advance(&node, &Outcome::new());
         self.run_loop(exec, ctx);
     }
 
@@ -309,6 +361,17 @@ impl FlowRun {
             "decision" => {
                 self.log(node, "decision (branch on data)");
                 Ok(Some(Outcome::new()))
+            }
+            "timer" => {
+                // Park the run; the host resumes it via resume_timer().
+                let seconds = node.wait_seconds.unwrap_or(0.0);
+                self.status = RunStatus::Waiting;
+                self.pending_timer = Some(PendingTimer {
+                    node_id: node.id.clone(),
+                    seconds,
+                });
+                self.log(node, &format!("waiting {}s", to_js_string(&Value::Num(seconds))));
+                Ok(None)
             }
             "channel" => self.execute_channel(exec, ctx, node),
             // "group" is a visual container, never traversed; unknown kinds

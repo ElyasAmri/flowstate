@@ -130,10 +130,20 @@ from the studio, not something the server consumes.
    escalation hook remain open** and move to M3's scope.)
 3. **M3 — timers + concurrency.** Timer node end-to-end; N concurrent runs;
    retry/backoff proven by fault injection. *Exit: kill -9 mid-run loses
-   nothing.*
-4. **M4 — audit + API polish.** Hash-chain verification endpoint, replay
-   tooling, docker-compose (server + Postgres + optional vLLM). *Exit: the
-   full acceptance test, scripted in CI.*
+   nothing.* ✅ Delivered: the `timer` node kind through schema, both engines,
+   vectors, studio UI, and the durable server half (timers table + 1s
+   scheduler; a timer stays unfired until its resume commits, so crashes
+   re-fire it); startup recovery applies resolutions whose process died
+   between reserve and apply; transient agent failures (timeout/connect/
+   429/5xx) retry with exponential backoff; concurrent submits tested.
+   Durability framing: everything *acknowledged* (case created, task
+   reserved, timer armed) survives kill -9 — an unacknowledged in-flight
+   submit dies with its HTTP request, which is the correct contract.
+4. **M4 — audit + API polish + the deferred hard parts.** Structured agent
+   output + the uncertainty escalation hook (from M2/M3 scope); Postgres and
+   the SKIP LOCKED job queue; hash-chain verification endpoint exists — add
+   replay tooling; docker-compose (server + Postgres + optional vLLM).
+   *Exit: the full acceptance test, scripted in CI.*
 
 ## Non-goals (Phase 1)
 

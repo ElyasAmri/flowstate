@@ -25,6 +25,7 @@ export type NodeKind =
   | "agent" // an AI agent reasons / classifies / extracts / drafts
   | "action" // deterministic internal logic / computation
   | "decision" // deterministic branch on data (guarded out-edges)
+  | "timer" // wait a fixed duration, then continue (runs park durably)
   | "group"; // purely visual container; stacks member nodes, no runtime behaviour
 
 /** How an ending (outbound) channel node resolves the case. */
@@ -101,6 +102,9 @@ export interface FlowNode {
   sendTo?: string;
   /** `action`/`op === "set"`: the variable assignments to apply. */
   assignments?: VarAssignment[];
+  /** `timer`: how long the run waits at this node, in seconds. Government
+   *  flows measure this in days; seconds keep the schema exact. */
+  waitSeconds?: number;
 }
 
 /** A directed connection between two nodes. */
@@ -257,6 +261,11 @@ export const NODE_KINDS: NodeKindMeta[] = [
     kind: "decision",
     label: "Decision",
     blurb: "Branch on data with guarded edges.",
+  },
+  {
+    kind: "timer",
+    label: "Timer",
+    blurb: "Wait a fixed duration before continuing.",
   },
   {
     kind: "group",

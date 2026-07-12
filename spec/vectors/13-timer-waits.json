@@ -1,0 +1,27 @@
+{
+  "name": "timer node parks the run",
+  "description": "A timer node suspends the run in the waiting state, exposing the node and duration. With no timer-resume budget the run must stay parked (the server-side equivalent: a durable timers row).",
+  "flow": {
+    "id": "timer-wait",
+    "title": "Timer wait",
+    "nodes": [
+      { "id": "n-door", "kind": "channel", "label": "Door", "channelId": "ch-door", "position": { "x": 0, "y": 0 } },
+      { "id": "n-timer", "kind": "timer", "label": "Payment window", "waitSeconds": 172800, "position": { "x": 200, "y": 0 } },
+      { "id": "n-out", "kind": "channel", "label": "Out", "channelId": "ch-door", "outcome": "issued", "position": { "x": 400, "y": 0 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n-door", "to": "n-timer" },
+      { "id": "e2", "from": "n-timer", "to": "n-out" }
+    ]
+  },
+  "entryNodeId": "n-door",
+  "payload": { "fine_id": "F-100" },
+  "timers": 0,
+  "expect": {
+    "status": "waiting",
+    "vars": { "fine_id": "F-100" },
+    "result": "",
+    "visited": ["n-door", "n-timer"],
+    "pendingTimer": { "nodeId": "n-timer", "seconds": 172800 }
+  }
+}

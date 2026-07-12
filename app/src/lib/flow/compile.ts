@@ -216,6 +216,20 @@ function emitNodeBody(
       emitChannel(lines, node, errors, entryNodes, edges);
       return;
     }
+    case "timer": {
+      // The maestro YAML export has no wait node; emit a log stub so the
+      // exported machine stays runnable. The real wait semantics live in the
+      // runtime service (docs/phase1-runtime-design.md).
+      const seconds = node.waitSeconds ?? 0;
+      if (seconds < 0)
+        errors.push(
+          `node ${node.id} (${node.label}): timer has a negative waitSeconds`,
+        );
+      lines.push("    kind: action");
+      lines.push("    action: log");
+      lines.push(`    message: ${scalar(`Timer: ${node.label} (${seconds}s)`)}`);
+      return;
+    }
     case "group":
       // Unreachable: group nodes are filtered out before emission. Present so the
       // switch stays exhaustive over NodeKind.
