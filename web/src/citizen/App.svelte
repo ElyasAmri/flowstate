@@ -2,6 +2,8 @@
   import {
     listDoors,
     submit,
+    prepareSubmission,
+    type SubmissionAttempt,
     intakePayload,
     ApiError,
     uploadFile,
@@ -19,6 +21,8 @@
   let files = $state<Record<string, File | null>>({});
   let contact = $state("");
   let submitting = $state(false);
+  let pendingSubmission = $state<SubmissionAttempt | null>(null);
+  const uploadedFiles = new Map<File, string>();
   let submitError = $state("");
   let fieldErrors = $state<Record<string, string>>({});
   let submitted = $state<CaseView | null>(null);
@@ -46,6 +50,8 @@
       (d?.fields ?? []).map((f) => [f.name, f.default ?? ""]),
     );
     files = {};
+    uploadedFiles.clear();
+    pendingSubmission = null;
     fieldErrors = {};
     submitError = "";
   }
@@ -57,31 +63,40 @@
 
   async function doSubmit(e: SubmitEvent) {
     e.preventDefault();
-    if (!door) return;
+    if (!door || submitting) return;
     submitting = true;
     submitError = "";
     fieldErrors = {};
     try {
-      // File fields carry upload IDs; filenames remain document metadata.
-      const attachments: string[] = [];
-      const uploads: Record<string, string> = {};
-      for (const field of door.fields) {
-        if (field.type !== "file") continue;
-        const file = files[field.name];
-        if (!file) continue;
-        const doc = await uploadFile(file);
-        attachments.push(doc.id);
-        uploads[field.name] = doc.id;
+      if (!pendingSubmission) {
+        const attachments: string[] = [];
+        const uploads: Record<string, string> = {};
+        for (const field of door.fields) {
+          if (field.type !== "file") continue;
+          const file = files[field.name];
+          if (!file) continue;
+          let id = uploadedFiles.get(file);
+          if (!id) {
+            id = (await uploadFile(file)).id;
+            uploadedFiles.set(file, id);
+          }
+          attachments.push(id);
+          uploads[field.name] = id;
+        }
+        pendingSubmission = prepareSubmission(
+          door.flowId, door.doorId, intakePayload(door.fields, values, uploads), contact.trim(), attachments,
+        );
       }
-      const payload = intakePayload(door.fields, values, uploads);
-      submitted = await submit(
-        door.flowId,
-        door.doorId,
-        payload,
-        contact.trim(),
-        attachments,
-      );
+      // Preserve both body and key when the outcome is unknown; retries must not re-upload files.
+      submitted = await submit(pendingSubmission);
+      pendingSubmission = null;
     } catch (e) {
+      if (e instanceof ApiError && [400, 404, 413, 422].includes(e.status)) {
+        pendingSubmission = null;
+        if (Object.values(e.fieldErrors).some((code) => code === "invalid_attachments" || code === "invalid_file")) {
+          uploadedFiles.clear();
+        }
+      }
       fieldErrors = e instanceof ApiError ? e.fieldErrors : {};
       submitError = Object.keys(fieldErrors).length ? "" : String(e);
     } finally {
@@ -157,6 +172,7 @@
       <div class="card muted">{t("noDoors")}</div>
     {:else}
       <form class="card" onsubmit={doSubmit}>
+        <fieldset disabled={submitting || pendingSubmission !== null} style="border:0;padding:0;margin:0;min-width:0">
         {#if doors.length > 1}
           <label class="field">
             <span>{t("service")}</span>
@@ -229,6 +245,10 @@
           />
         </label>
 
+        </fieldset>
+        {#if pendingSubmission && !submitting}
+          <p role="status">{t("retrySameRequest")}</p>
+        {/if}
         {#if Object.keys(fieldErrors).length}
           <div class="error" role="alert" data-testid="intake-errors">
             <p>{t("invalidFields")}</p>
@@ -239,7 +259,7 @@
         {/if}
         {#if submitError}<p class="error" role="alert">{submitError}</p>{/if}
         <button class="primary" type="submit" disabled={submitting}>
-          {submitting ? t("submitting") : t("submitBtn")}
+          {submitting ? t("submitting") : pendingSubmission ? t("retrySubmit") : t("submitBtn")}
         </button>
       </form>
     {/if}

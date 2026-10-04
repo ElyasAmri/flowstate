@@ -109,6 +109,7 @@ impl IntoResponse for CoreError {
             CoreError::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m),
             CoreError::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             CoreError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
+            CoreError::Unavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m),
         };
         (status, Json(serde_json::json!({ "error": message }))).into_response()
     }
@@ -321,8 +322,13 @@ struct SubmitBody {
 async fn submit(
     State(core): State<Arc<Core>>,
     Path((flow_id, door_id)): Path<(String, String)>,
+    headers: HeaderMap,
     Json(body): Json<SubmitBody>,
-) -> Result<Json<CaseView>, CoreError> {
+) -> Result<(StatusCode, Json<CaseView>), CoreError> {
+    let idempotency_key = headers.get("idempotency-key")
+        .map(|value| value.to_str().map(str::to_owned))
+        .transpose()
+        .map_err(|_| CoreError::BadRequest("invalid Idempotency-Key header".into()))?;
     let contact = body
         .contact
         .as_deref()
@@ -336,10 +342,11 @@ async fn submit(
             body.payload,
             contact.as_deref(),
             &body.attachments,
+            idempotency_key.as_deref(),
         )
     })
     .await
-    .map(Json)
+    .map(|receipt| (StatusCode::ACCEPTED, Json(receipt)))
 }
 
 // --- citizen documents ----------------------------------------------------------

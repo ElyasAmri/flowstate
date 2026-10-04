@@ -33,6 +33,7 @@ export interface CaseView {
   referenceNo: string;
   flowId: string;
   status: string;
+  runStatus: string;
   outcome?: string | null;
   result: string;
   error?: string | null;
@@ -71,10 +72,9 @@ async function request<T>(
   init: RequestInit = {},
   token?: string,
 ): Promise<T> {
-  const headers: Record<string, string> = {
-    ...(init.body ? { "content-type": "application/json" } : {}),
-    ...(token ? { authorization: `Bearer ${token}` } : {}),
-  };
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
+  if (token) headers.set("authorization", `Bearer ${token}`);
   const resp = await fetch(path, { ...init, headers });
   const text = await resp.text();
   const body = text ? JSON.parse(text) : null;
@@ -131,18 +131,32 @@ export function intakePayload(
   return payload;
 }
 
-export const submit = (
+export interface SubmissionAttempt {
+  key: string;
+  flowId: string;
+  doorId: string;
+  payload: Record<string, string | number | boolean>;
+  contact?: string;
+  attachments: string[];
+}
+
+export function prepareSubmission(
   flowId: string,
   doorId: string,
   payload: Record<string, string | number | boolean>,
   contact?: string,
   attachments: string[] = [],
-) =>
+): SubmissionAttempt {
+  return { key: crypto.randomUUID(), flowId, doorId, payload: { ...payload }, contact, attachments: [...attachments] };
+}
+
+export const submit = (attempt: SubmissionAttempt) =>
   request<CaseView>(
-    `/api/flows/${encodeURIComponent(flowId)}/doors/${encodeURIComponent(doorId)}/submit`,
+    `/api/flows/${encodeURIComponent(attempt.flowId)}/doors/${encodeURIComponent(attempt.doorId)}/submit`,
     {
       method: "POST",
-      body: JSON.stringify({ payload, contact: contact || null, attachments }),
+      headers: { "Idempotency-Key": attempt.key },
+      body: JSON.stringify({ payload: attempt.payload, contact: attempt.contact || null, attachments: attempt.attachments }),
     },
   );
 

@@ -140,10 +140,56 @@ map of field names to stable codes (`required`, `expected_string`,
 `unknown_field`, `unsupported_type`). `_attachments: invalid_attachments` reports
 unavailable/duplicate uploads. The citizen surface translates these codes.
 
-This is not applicant identity or ownership verification (#5), durable intake
-before execution (#11), or full idempotency (#12). A concurrent attachment claim
-is rechecked transactionally at persistence, but effects still execute before
-that transaction. Authenticated drafts and authoritative prefilling remain in #7.
+This is not applicant identity or ownership verification (#5). Authenticated
+drafts and authoritative prefilling remain in #7.
+
+### Durable receipts and submission retry keys
+
+Submission now returns **HTTP 202 Accepted** with a `CaseView` whose status is
+`queued`, after one transaction commits the case, pinned parent version,
+attachment claims, initial audit event, payload/context snapshot, work item,
+and original receipt. No model call runs in that request handler. Query the
+case by reference for its current status; the receipt is not a completion result.
+`runStatus` distinguishes active `running` execution from a suspended `waiting`
+timer or `awaiting` human task without changing the existing case-status meanings.
+
+Send a high-entropy `Idempotency-Key` (the citizen client uses a UUID). The header
+accepts 16-128 non-space ASCII characters. Only its SHA-256 digest is stored.
+The key binds the flow, door, scalar payload, normalized contact, and sorted
+attachment IDs. Same key and request returns the original 202 receipt even after
+processing/restart; changed content returns 409. Replay happens before current
+schema/attachment validation so a retry can retrieve a receipt after its files
+were claimed or its service was updated. Keys do not expire in this slice.
+
+The header remains optional for older callers, but **requests without a stable
+key are not deduplicated**. The citizen page retains an exact attempt and its
+uploaded IDs in memory on an ambiguous response, locks its fields, and retries
+without re-uploading. Reload recovery/persistent drafts are not implemented:
+keep that page open. A definitively rejected validation request may be corrected
+and sent as a new attempt. A 409 or ambiguous failure must not silently create a
+new key.
+
+The service runs one initial-segment worker independently of timers/notifications.
+`FLOWSTATE_INTAKE_LIMIT` caps queued plus running initial jobs (default 1000).
+When full, new intake gets 503 without reserving its key or claiming files;
+retries of existing accepted keys still retrieve their receipts. This cap does
+not rate-limit public requests or bound later human/timer segments.
+
+Run **one runtime process per SQLite database**. SQL claiming prevents two
+workers from selecting the same queued job, but startup recovery is not a
+multi-process lease protocol. Queued jobs resume after restart. A job already
+marked running is instead recorded as failed/interrupted with a staff-review
+message: its effects may have succeeded and must not be blindly replayed.
+There is no operator reconciliation/retry UI yet. Internal worker errors are
+retained as failed cases rather than losing accepted intake.
+
+The initial segment uses the intake-time context snapshot. Subsequent human and
+timer segments still use their existing context/recovery paths. This is not full
+release-graph pinning (#14) or external-effect exactly-once execution (#12).
+Model transport retries and notification/timer/resolution behavior retain their
+existing limitations. Fault-injection tests cover receipt persistence, rollback,
+restart boundaries, duplicate keys, concurrent claims, and queue capacity; they
+do not certify external provider reconciliation or recovery from every process fault.
 
 ## Milestones
 
@@ -164,10 +210,10 @@ that transaction. Authenticated drafts and authoritative prefilling remain in #7
    re-fire it); startup recovery applies resolutions whose process died
    between reserve and apply; transient agent failures (timeout/connect/
    429/5xx) retry with exponential backoff; concurrent submits tested.
-   Durability limitation: persisted cases, reserved tasks, and armed timers have
-   recovery paths, but an initial submission still executes before persistence.
-   Durable receipt before execution and external-effect reconciliation are
-   tracked in GitHub #11 and #12; do not present these as complete crash safety.
+   Durability limitation: initial submissions now have durable queued receipts
+   (see the current contract above). Interrupted active intake is retained for
+   review, not automatically re-executed. Full worker recovery and external-effect
+   reconciliation remain in GitHub #11 and #12.
 4. **M4 — audit + API polish + the deferred hard parts.** Structured agent
    output + the uncertainty escalation hook (from M2/M3 scope); Postgres and
    the SKIP LOCKED job queue; hash-chain verification endpoint exists — add

@@ -7,7 +7,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
-use flowstate_server::api::app;
+use flowstate_server::api::app as api_router;
 use flowstate_server::effects::{Backend, BackendRegistry};
 use flowstate_server::executor::Core;
 use http_body_util::BodyExt;
@@ -64,8 +64,34 @@ fn ui_channel(id: &str, title: &str) -> Value {
     })
 }
 
-/// One request through the router; returns (status, parsed JSON body).
+// Existing workflow scenarios wait for the initial worker segment. Receipt-only
+// and restart-before-execution behavior are tested separately in intake.rs.
+fn app(core: Arc<Core>) -> Router {
+    let worker = Arc::downgrade(&core);
+    tokio::spawn(async move {
+        loop {
+            let Some(core) = worker.upgrade() else { break };
+            tokio::task::spawn_blocking(move || core.process_next_intake()).await.unwrap().unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    });
+    api_router(core)
+}
+
+/// Request helper; submissions wait for processing and return the case GET response.
 async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let result = raw_call(app, method, uri, body).await;
+    if result.0 != StatusCode::ACCEPTED { return result; }
+    let path = format!("/api/cases/{}", result.1["referenceNo"].as_str().unwrap());
+    for _ in 0..1000 {
+        let current = raw_call(app, "GET", &path, None).await;
+        if !matches!(current.1["runStatus"].as_str(), Some("queued" | "running")) { return current; }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("initial processing did not finish for {path}");
+}
+
+async fn raw_call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
     let mut builder = Request::builder().method(method).uri(uri);
     let body = match body {
         Some(v) => {

@@ -1,25 +1,21 @@
 //! The durable executor: wraps the deterministic engine with persistence.
 //!
-//! Every run segment (submit, or a gate resolution) executes the in-memory
-//! engine, then persists atomically: the trace as hash-chained `run_events`
-//! (agent steps carry the exact prompt and raw reply), the run snapshot
-//! (vars/status/result), the case status, and a durable `human_tasks` row
-//! when the run suspends. A restarted process rebuilds the suspended run
-//! from that snapshot (`FlowRun::restore`) — nothing lives only in memory.
+//! Initial submissions commit a queued case, receipt, audit event, and work item
+//! before effects run. The intake worker persists the first execution segment;
+//! human and timer continuations persist their own segments. Agent steps retain
+//! the prompt and raw reply in the hash-chained audit trail.
 //!
-//! Concurrency model (M2): one process, one SQLite connection behind a
-//! mutex; the engine (including agent HTTP calls) runs outside the lock.
-//! A resolve reserves its task in a short first transaction, so a concurrent
-//! double-resolve loses cleanly with a conflict. Crash *between* the reserve
-//! and the final write leaves the task resolved but the run awaiting — the
-//! M3 job queue (re-runnable jobs, Postgres SKIP LOCKED) closes that window.
+//! One runtime process owns each SQLite database. Its connection is protected
+//! by a mutex; agent calls run outside the lock. Initial intake has one bounded
+//! worker. Startup flags claimed-but-uncommitted intake for review instead of
+//! blindly repeating effects; existing human/timer recovery paths are separate.
 
 use crate::effects::{AgentCall, BackendRegistry, ServerEffects};
 use crate::engine::{FlowRun, Pending, PendingTimer, RunContext, RunStatus};
 use crate::model::{ChannelDefinition, FlowDefinition, Value};
 use crate::store;
 use rusqlite::Connection;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -34,6 +30,7 @@ pub struct Core {
     pub notify: Option<crate::notify::NotifyConfig>,
     /// Where uploaded citizen documents are stored.
     pub uploads_dir: std::path::PathBuf,
+    pub intake_queue_limit: u32,
 }
 
 /// Document metadata exposed to the inbox.
@@ -61,6 +58,7 @@ pub enum CoreError {
     Unauthorized(String),
     Forbidden(String),
     Internal(String),
+    Unavailable(String),
 }
 
 impl From<rusqlite::Error> for CoreError {
@@ -78,7 +76,7 @@ type CoreResult<T> = Result<T, CoreError>;
 
 // --- API views -----------------------------------------------------------------
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskView {
     pub id: String,
@@ -137,12 +135,14 @@ pub struct FlowSummary {
     pub draft_dirty: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaseView {
     pub reference_no: String,
     pub flow_id: String,
     pub status: String,
+    /// Execution state distinguishes a timer wait from active processing.
+    pub run_status: String,
     /// The flow's `outcome` variable, when it set one (e.g. issued/rejected).
     pub outcome: Option<String>,
     /// The citizen-facing result message, if the flow produced one.
@@ -274,6 +274,7 @@ impl Core {
             api_token,
             notify: None,
             uploads_dir: std::path::PathBuf::from("uploads"),
+            intake_queue_limit: 1000,
         })
     }
 
@@ -658,19 +659,24 @@ impl Core {
         payload: BTreeMap<String, Value>,
         contact: Option<&str>,
         attachments: &[String],
+        idempotency_key: Option<&str>,
     ) -> CoreResult<CaseView> {
-        // Read phase (short lock): the latest PUBLISHED definition — drafts
-        // are never run on a citizen's behalf.
+        let key = idempotency_key.map(str::to_owned).unwrap_or_else(|| Uuid::new_v4().to_string());
+        if !(16..=128).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(CoreError::BadRequest("Idempotency-Key must be 16-128 non-space ASCII characters".into()));
+        }
+        let key_hash = token_hash(&key);
+        let contact = contact.map(str::trim).filter(|value| !value.is_empty());
+        let mut sorted_attachments = attachments.to_vec();
+        sorted_attachments.sort();
+        let request_hash = token_hash(&serde_json::to_string(&(flow_id, door_id, &payload, contact, &sorted_attachments))?);
+        if let Some(receipt) = Self::existing_receipt(&self.lock(), &key_hash, &request_hash)? {
+            return Ok(receipt);
+        }
+
         let (flow_version, flow) = self.latest_published(flow_id)?;
-        let door = flow
-            .nodes
-            .iter()
-            .find(|n| n.id == door_id && n.kind == "channel")
-            .ok_or_else(|| {
-                CoreError::BadRequest(format!(
-                    "flow {flow_id:?} has no channel node {door_id:?} to submit to"
-                ))
-            })?;
+        let door = flow.nodes.iter().find(|node| node.id == door_id && node.kind == "channel")
+            .ok_or_else(|| CoreError::BadRequest("not a public entry door".into()))?;
         let ctx = self.run_context()?;
         let channel = door.channel_id.as_ref().and_then(|id| ctx.channels.get(id));
         let channel = channel.filter(|channel| {
@@ -679,74 +685,126 @@ impl Core {
                 && !flow.edges.iter().any(|edge| edge.to == door.id)
         }).ok_or_else(|| CoreError::BadRequest("not a public entry door".into()))?;
         let mut errors = crate::model::validate_intake(channel, &payload, attachments);
-        {
-            let conn = self.lock();
-            let mut seen = std::collections::BTreeSet::new();
-            for id in attachments {
-                let available = store::get_document(&conn, id)?
-                    .is_some_and(|document| document.case_id.is_none());
-                if !seen.insert(id) || !available {
-                    errors.insert("_attachments".into(), "invalid_attachments".into());
-                }
+        let payload_json = serde_json::to_string(&payload)?;
+        let context_json = serde_json::to_string(&ctx)?;
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Recheck under the write transaction: concurrent identical requests share one receipt.
+        if let Some(receipt) = Self::existing_receipt(&tx, &key_hash, &request_hash)? {
+            return Ok(receipt);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for id in attachments {
+            let available = store::get_document(&tx, id)?.is_some_and(|doc| doc.case_id.is_none());
+            if !seen.insert(id) || !available {
+                errors.insert("_attachments".into(), "invalid_attachments".into());
             }
         }
         if !errors.is_empty() {
             return Err(CoreError::InvalidInput(errors));
         }
-
-        // Execute (no lock): the engine walks the flow; agent calls may block.
-        let mut effects = ServerEffects::new(&self.backends);
-        let mut engine = FlowRun::new(flow.clone());
-        engine.start(&mut effects, Some(&ctx), &door.id.clone(), &payload);
-
-        // Write phase: persist the whole segment atomically.
+        if store::pending_intake_count(&tx)? >= i64::from(self.intake_queue_limit) {
+            return Err(CoreError::Unavailable("submission queue is full; retry the same request later".into()));
+        }
         let case_id = Uuid::new_v4().to_string();
         let reference = new_reference();
         let run_id = Uuid::new_v4().to_string();
-        {
-            let mut guard = self.lock();
-            let tx = guard.transaction().map_err(CoreError::from)?;
-            store::create_case(
-                &tx,
-                &store::NewCase {
-                    id: &case_id,
-                    reference_no: &reference,
-                    flow_id,
-                    flow_version,
-                    contact,
-                    payload_json: &serde_json::to_string(&payload)?,
-                    status: "running",
-                },
-            )?;
-            store::create_run(&tx, &run_id, &case_id, flow_id, flow_version, door_id)?;
-            if store::associate_documents(&tx, &case_id, attachments)? != attachments.len() {
-                return Err(CoreError::Conflict("an attachment is no longer available; submit again with an unclaimed upload".into()));
-            }
-            let mut writer = EventWriter {
-                run_id: run_id.clone(),
-                seq: 0,
-                prev: String::new(),
-            };
-            // The full definition is pinned into the trail: the audit log is
-            // self-contained, and replay uses the flow as it ran, immune to
-            // edits made afterwards. (Nested flows and channels are not yet
-            // pinned — they resolve to latest-published at execution time.)
-            writer.append(
-                &tx,
-                "case_submitted",
-                Some(door_id),
-                serde_json::json!({
-                    "payload": payload,
-                    "flowId": flow_id,
-                    "flowVersion": flow_version,
-                    "flow": flow,
-                }),
-            )?;
-            persist_segment(&tx, &mut writer, &case_id, &engine, effects.calls)?;
-            save_snapshot(&tx, &run_id, &case_id, &engine, writer.seq, self.notify.is_some())?;
-            tx.commit().map_err(CoreError::from)?;
+        let receipt = CaseView {
+            reference_no: reference.clone(), flow_id: flow_id.into(), status: "queued".into(), run_status: "queued".into(),
+            outcome: None, result: String::new(), error: None, pending_task: None, run_id: run_id.clone(),
+        };
+        store::create_case(&tx, &store::NewCase {
+            id: &case_id, reference_no: &reference, flow_id, flow_version, contact,
+            payload_json: &payload_json, status: "queued",
+        })?;
+        store::create_run(&tx, &run_id, &case_id, flow_id, flow_version, door_id)?;
+        if store::associate_documents(&tx, &case_id, attachments)? != attachments.len() {
+            return Err(CoreError::Conflict("an attachment is no longer available".into()));
         }
-        self.case_by_reference(&reference)
+        let mut writer = EventWriter { run_id: run_id.clone(), seq: 0, prev: String::new() };
+        writer.append(&tx, "case_submitted", Some(door_id), serde_json::json!({
+            "payload": payload, "flowId": flow_id, "flowVersion": flow_version, "flow": flow,
+        }))?;
+        store::save_run_state(&tx, &run_id, &store::RunState {
+            status: "queued", current_node: Some(door_id), vars_json: &payload_json,
+            result: "", error: "", event_count: writer.seq,
+        })?;
+        store::enqueue_intake(&tx, &store::NewIntake {
+            run_id: &run_id, key_hash: &key_hash, request_hash: &request_hash,
+            receipt: &serde_json::to_string(&receipt)?, context: &context_json,
+        })?;
+        tx.commit()?;
+        Ok(receipt)
+    }
+
+    fn existing_receipt(conn: &Connection, key_hash: &str, request_hash: &str) -> CoreResult<Option<CaseView>> {
+        match store::intake_receipt(conn, key_hash)? {
+            None => Ok(None),
+            Some((expected, receipt)) if expected == request_hash => Ok(Some(serde_json::from_str(&receipt)?)),
+            Some(_) => Err(CoreError::Conflict("Idempotency-Key was already used for a different request".into())),
+        }
+    }
+
+    /// Claim and execute at most one initial segment. The runtime starts one intake worker.
+    pub fn process_next_intake(&self) -> CoreResult<bool> {
+        let (job, run) = {
+            let mut guard = self.lock();
+            let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let Some(job) = store::claim_intake(&tx)? else { return Ok(false) };
+            let run = store::get_run(&tx, &job.run_id)?
+                .ok_or_else(|| CoreError::Internal("intake run missing".into()))?;
+            store::set_case_status(&tx, &run.case_id, "running")?;
+            store::save_run_state(&tx, &run.id, &store::RunState {
+                status: "running", current_node: Some(&run.entry_node_id), vars_json: &run.vars,
+                result: "", error: "", event_count: run.event_count,
+            })?;
+            tx.commit()?;
+            (job, run)
+        };
+        let result = self.execute_intake(&job, &run);
+        if result.is_err() {
+            self.fail_intake(&run, "failed", "Processing failed; staff review is required before retry.")?;
+        }
+        result.map(|()| true)
+    }
+
+    fn execute_intake(&self, job: &store::IntakeJob, run: &store::RunRow) -> CoreResult<()> {
+        let ctx: RunContext = serde_json::from_str(&job.context)?;
+        let payload: BTreeMap<String, Value> = serde_json::from_str(&run.vars)?;
+        let mut engine = FlowRun::new(self.pinned_flow(run)?);
+        let mut effects = ServerEffects::new(&self.backends);
+        engine.start(&mut effects, Some(&ctx), &run.entry_node_id, &payload);
+        let mut guard = self.lock();
+        let tx = guard.transaction()?;
+        if !store::finish_intake(&tx, &run.id, "completed")? {
+            return Err(CoreError::Conflict("intake is no longer owned by this worker".into()));
+        }
+        let mut writer = EventWriter {
+            run_id: run.id.clone(), seq: run.event_count,
+            prev: store::last_event_hash(&tx, &run.id)?.unwrap_or_default(),
+        };
+        persist_segment(&tx, &mut writer, &run.case_id, &engine, effects.calls)?;
+        save_snapshot(&tx, &run.id, &run.case_id, &engine, writer.seq, self.notify.is_some())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn fail_intake(&self, run: &store::RunRow, status: &str, message: &str) -> CoreResult<()> {
+        let mut guard = self.lock();
+        let tx = guard.transaction()?;
+        if !store::finish_intake(&tx, &run.id, status)? { return Ok(()) }
+        let mut writer = EventWriter {
+            run_id: run.id.clone(), seq: run.event_count,
+            prev: store::last_event_hash(&tx, &run.id)?.unwrap_or_default(),
+        };
+        writer.append(&tx, "run_failed", None, serde_json::json!({ "error": message }))?;
+        store::save_run_state(&tx, &run.id, &store::RunState {
+            status: "error", current_node: None, vars_json: &run.vars,
+            result: "", error: message, event_count: writer.seq,
+        })?;
+        store::set_case_status(&tx, &run.case_id, "failed")?;
+        tx.commit()?;
+        Ok(())
     }
 
     // --- resolve --------------------------------------------------------------------
@@ -969,12 +1027,21 @@ impl Core {
         Ok(delivered)
     }
 
-    /// Startup recovery: finish work that was acknowledged but interrupted —
-    /// resolutions whose reserve committed but whose apply never ran. (Due
-    /// timers need no special-casing here; the scheduler re-fires them.)
+    /// Startup only: flag uncertain initial work for review, then recover
+    /// interrupted human resolutions. Queued intake is picked up by the worker;
+    /// due timers retain their existing scheduler recovery behavior.
     pub fn recover(&self) -> CoreResult<usize> {
-        let orphans = store::orphaned_resolutions(&self.lock())?;
+        // Single-process startup only. A claimed segment may have produced effects;
+        // retain it for review instead of blindly executing it again.
+        let interrupted = store::running_intakes(&self.lock())?;
         let mut recovered = 0;
+        for id in interrupted {
+            let run = store::get_run(&self.lock(), &id)?
+                .ok_or_else(|| CoreError::Internal("intake run missing".into()))?;
+            self.fail_intake(&run, "interrupted", "Processing was interrupted; staff review is required before retry.")?;
+            recovered += 1;
+        }
+        let orphans = store::orphaned_resolutions(&self.lock())?;
         let mut seen_runs = std::collections::BTreeSet::new();
         for task in orphans {
             // Newest-first ordering: only the latest resolution per run applies.
@@ -1016,6 +1083,7 @@ impl Core {
             reference_no: case.reference_no,
             flow_id: case.flow_id,
             status: case.status,
+            run_status: run.status,
             outcome,
             result: run.result,
             error: (!run.error.is_empty()).then_some(run.error),

@@ -127,6 +127,17 @@ CREATE TABLE IF NOT EXISTS documents (
   created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_documents_case ON documents(case_id);
+CREATE TABLE IF NOT EXISTS intake_jobs (
+  run_id        TEXT PRIMARY KEY REFERENCES runs(id),
+  key_hash      TEXT NOT NULL UNIQUE,
+  request_hash  TEXT NOT NULL,
+  receipt       TEXT NOT NULL,
+  context       TEXT NOT NULL,
+  status        TEXT NOT NULL DEFAULT 'queued',
+  created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  claimed_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_intake_jobs_status ON intake_jobs(status);
 ";
 
 pub fn open(path: &str) -> Result<Connection> {
@@ -144,6 +155,66 @@ pub fn open(path: &str) -> Result<Connection> {
         let _ = conn.execute(ddl, []);
     }
     Ok(conn)
+}
+
+// --- durable initial submissions ---------------------------------------------
+
+pub struct NewIntake<'a> {
+    pub run_id: &'a str,
+    pub key_hash: &'a str,
+    pub request_hash: &'a str,
+    pub receipt: &'a str,
+    pub context: &'a str,
+}
+
+pub fn enqueue_intake(conn: &Connection, job: &NewIntake<'_>) -> Result<()> {
+    conn.execute(
+        "INSERT INTO intake_jobs (run_id, key_hash, request_hash, receipt, context)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![job.run_id, job.key_hash, job.request_hash, job.receipt, job.context],
+    )?;
+    Ok(())
+}
+
+pub fn intake_receipt(conn: &Connection, key_hash: &str) -> Result<Option<(String, String)>> {
+    conn.query_row(
+        "SELECT request_hash, receipt FROM intake_jobs WHERE key_hash = ?1",
+        params![key_hash],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()
+}
+
+pub fn pending_intake_count(conn: &Connection) -> Result<i64> {
+    conn.query_row("SELECT COUNT(*) FROM intake_jobs WHERE status IN ('queued', 'running')", [], |row| row.get(0))
+}
+
+pub struct IntakeJob {
+    pub run_id: String,
+    pub context: String,
+}
+
+pub fn claim_intake(conn: &Connection) -> Result<Option<IntakeJob>> {
+    conn.query_row(
+        "UPDATE intake_jobs SET status = 'running', claimed_at = datetime('now')
+         WHERE run_id = (SELECT run_id FROM intake_jobs WHERE status = 'queued'
+                         ORDER BY created_at, rowid LIMIT 1) AND status = 'queued'
+         RETURNING run_id, context",
+        [],
+        |row| Ok(IntakeJob { run_id: row.get(0)?, context: row.get(1)? }),
+    ).optional()
+}
+
+pub fn finish_intake(conn: &Connection, run_id: &str, status: &str) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE intake_jobs SET status = ?2 WHERE run_id = ?1 AND status = 'running'",
+        params![run_id, status],
+    )? == 1)
+}
+
+pub fn running_intakes(conn: &Connection) -> Result<Vec<String>> {
+    let mut statement = conn.prepare("SELECT run_id FROM intake_jobs WHERE status = 'running'")?;
+    let rows = statement.query_map([], |row| row.get(0))?;
+    rows.collect()
 }
 
 // --- flows / channels ---------------------------------------------------------

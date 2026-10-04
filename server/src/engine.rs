@@ -23,6 +23,7 @@ pub trait Effects {
 
 /// Context a run needs to resolve nested flows: the channel registry (to read
 /// a channel node's binding) and the resolvable flow definitions.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct RunContext {
     pub channels: BTreeMap<String, ChannelDefinition>,
     pub flows: BTreeMap<String, FlowDefinition>,

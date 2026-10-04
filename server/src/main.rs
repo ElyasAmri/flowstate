@@ -7,6 +7,7 @@
 //!   FLOWSTATE_WEB_DIR    built web surfaces to serve (default: web/dist, optional)
 //!   FLOWSTATE_NOTIFY_WEBHOOK  gateway URL POSTed when a case resolves (optional)
 //!   FLOWSTATE_NOTIFY_TOKEN    bearer token for that gateway (optional)
+//!   FLOWSTATE_INTAKE_LIMIT    queued + running initial submissions (default: 1000)
 
 use flowstate_server::api;
 use flowstate_server::effects::load_registry;
@@ -38,6 +39,10 @@ async fn main() {
 
     let mut core = Core::open(&db, backends, api_token)
         .unwrap_or_else(|e| panic!("opening store {db}: {e:?}"));
+    if let Ok(limit) = std::env::var("FLOWSTATE_INTAKE_LIMIT") {
+        core.intake_queue_limit = limit.parse::<u32>().ok().filter(|value| *value > 0)
+            .expect("FLOWSTATE_INTAKE_LIMIT must be a positive integer");
+    }
     if let Ok(dir) = std::env::var("FLOWSTATE_UPLOADS") {
         core.uploads_dir = dir.into();
     }
@@ -66,9 +71,25 @@ async fn main() {
     // Finish anything a previous process acknowledged but never applied.
     match core.recover() {
         Ok(0) => {}
-        Ok(n) => println!("recovered {n} interrupted resolution(s)"),
+        Ok(n) => println!("recovered or flagged {n} interrupted work item(s)"),
         Err(e) => eprintln!("warning: startup recovery failed: {e:?}"),
     }
+
+    // One independent intake worker bounds initial execution without blocking timers
+    // or receipt creation. Run only one runtime process per SQLite database.
+    let intake = core.clone();
+    tokio::spawn(async move {
+        loop {
+            let core = intake.clone();
+            match tokio::task::spawn_blocking(move || core.process_next_intake()).await {
+                Ok(Ok(true)) => continue,
+                Ok(Ok(false)) => {}
+                Ok(Err(error)) => eprintln!("intake processing failed: {error:?}"),
+                Err(error) => eprintln!("intake worker failed: {error}"),
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    });
 
     // The scheduler: wake parked runs whose wait has elapsed, and deliver
     // due citizen notifications (with backoff on gateway failures).
