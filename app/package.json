@@ -11,25 +11,26 @@
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.app.json",
     "test:unit": "vitest run",
+    "test:driver": "node --test tests/e2e/dependency-smoke.mjs",
     "test:e2e": "bun tests/e2e/flow-editor.e2e.ts"
   },
   "license": "MIT",
   "dependencies": {
-    "@tauri-apps/api": "^2",
-    "@tauri-apps/plugin-opener": "^2"
+    "@tauri-apps/api": "^2.12.1",
+    "@tauri-apps/plugin-opener": "^2.7.0"
   },
   "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "^7.1.2",
-    "@tailwindcss/vite": "^4.3.0",
-    "@tauri-apps/cli": "^2",
+    "@sveltejs/vite-plugin-svelte": "^7.3.1",
+    "@tailwindcss/vite": "^4.3.3",
+    "@tauri-apps/cli": "^2.12.1",
     "@tsconfig/svelte": "^5.0.8",
-    "@types/node": "^26.0.0",
-    "svelte": "^5.55.5",
-    "svelte-check": "^4.4.8",
-    "tailwindcss": "^4.3.0",
-    "typescript": "~6.0.2",
-    "vite": "^8.0.12",
-    "vitest": "^3.0.0",
-    "webdriverio": "^9.0.0"
+    "@types/node": "^26.6.4",
+    "svelte": "^5.57.1",
+    "svelte-check": "^4.7.6",
+    "tailwindcss": "^4.3.3",
+    "typescript": "~6.0.3",
+    "vite": "^8.3.2",
+    "vitest": "^5.0.3",
+    "webdriverio": "^9.32.0"
   }
 }

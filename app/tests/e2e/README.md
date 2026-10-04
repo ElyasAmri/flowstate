@@ -11,6 +11,14 @@ shape on Windows. It runs under [Bun]. The tests run serially — that is expect
 
 > **Platform:** Windows or Linux only. macOS WKWebView has no WebDriver.
 
+## Dependency compatibility check
+
+`npm run test:driver -w app` exercises WebdriverIO against a local mock WebDriver
+server (session, title, teardown). It does not launch the desktop app.
+The root override pins `@wdio/utils` to `@puppeteer/browsers` 3.2.3 to avoid
+its older vulnerable ZIP/proxy dependency chain. Keep this check when updating
+the override; remove it once WebdriverIO selects the fixed manager itself.
+
 ## Prereqs
 
 1. **tauri-driver** — `cargo install tauri-driver`. Resolved from

@@ -348,11 +348,9 @@ impl Core {
                 "username required; password must be at least 8 characters".into(),
             ));
         }
-        use argon2::password_hash::{rand_core::OsRng, SaltString};
         use argon2::{Argon2, PasswordHasher};
-        let salt = SaltString::generate(&mut OsRng);
         let hash = Argon2::default()
-            .hash_password(password.as_bytes(), &salt)
+            .hash_password(password.as_bytes())
             .map_err(|e| CoreError::Internal(format!("hashing password: {e}")))?
             .to_string();
         let id = Uuid::new_v4().to_string();

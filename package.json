@@ -7,6 +7,11 @@
     "app",
     "web"
   ],
+  "overrides": {
+    "@wdio/utils": {
+      "@puppeteer/browsers": "3.2.3"
+    }
+  },
   "scripts": {
     "dev": "npm run dev -w app",
     "build": "npm run build --workspaces --if-present",

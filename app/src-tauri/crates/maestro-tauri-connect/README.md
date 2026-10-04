@@ -10,7 +10,8 @@ Based on `crates/tauri-connect` at Maestro commit
 `fee00e6bee16d8bfc2c3a2811a0d2f97e14621ff` (crate version `0.1.0`).
 Local patches share project resolution with Flowstate (`FLOWSTATE_PROJECT_DIR`,
 then `MAESTRO_PROJECT_DIR`, then cwd), leave server-owned discovery files intact
-on connection failures, abort the writer on rejection, and test home precedence.
+on connection failures, abort the writer on rejection, test home precedence,
+and use tokio-tungstenite 0.30.
 Preserve these patches when refreshing from upstream.
 
 ## How it works
