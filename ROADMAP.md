@@ -1,14 +1,17 @@
 # Flowstate product roadmap
 
-From hackathon demo to deployable product. Assumes the current two-person team;
-durations are rough and relative — treat them as sizing, not commitments.
+## Active startup work
 
-**The one-line diagnosis this roadmap is built on:** the authoring layer
-(editor, compiler, channel model) is product-quality; the execution layer is a
-single-window demo. Today Flowstate can author and validate a flow and demo-run
-it for an audience of one. It cannot receive a case, hold it, wait on it, hand
-it to a person on another machine, or tell anyone what happened. Fixing that is
-Phases 1–2; everything else follows.
+Track implementation in [the pilot backlog](https://github.com/ElyasAmri/flowstate/issues/25).
+The [first-pilot packet](docs/first-pilot.md) defines the proposed university
+service, discovery questions, policy worksheet, integration prerequisites, and
+baseline measurement protocol. No customer or institutional policy is yet agreed.
+
+The server runtime, web intake/inbox, publication, uploads, notifications, and
+selected restart/replay paths now exist. Real institutional integration,
+verified applicant identity, correction loops, and pilot operational evidence
+remain gaps. The phases below are historical planning context, not a current
+completion checklist or delivery commitment.
 
 ---
 

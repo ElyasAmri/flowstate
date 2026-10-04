@@ -100,6 +100,12 @@ impl IntoResponse for CoreError {
             CoreError::NotFound(m) => (StatusCode::NOT_FOUND, m),
             CoreError::Conflict(m) => (StatusCode::CONFLICT, m),
             CoreError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
+            CoreError::InvalidInput(fields) => {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({
+                    "error": "invalid submission",
+                    "fieldErrors": fields,
+                }))).into_response();
+            }
             CoreError::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m),
             CoreError::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             CoreError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),

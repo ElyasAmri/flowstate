@@ -5,6 +5,7 @@
 //! leniently, exactly like the TS interpreter's switch fall-throughs.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// A scalar flow value (the TS `Value = string | number | boolean`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,4 +142,106 @@ pub struct ChannelDefinition {
     pub accepts: Vec<ChannelMessage>,
     #[serde(default)]
     pub returns: Vec<ChannelMessage>,
+}
+
+/// Validate the same first-declaration-wins field union exposed by door discovery.
+/// File fields contain upload IDs, not client-supplied filenames.
+pub fn validate_intake(
+    channel: &ChannelDefinition,
+    payload: &BTreeMap<String, Value>,
+    attachments: &[String],
+) -> BTreeMap<String, String> {
+    let mut fields = BTreeMap::new();
+    for field in channel.returns.iter().flat_map(|message| &message.fields) {
+        fields.entry(field.name.as_str()).or_insert(field);
+    }
+    let mut errors = BTreeMap::new();
+    for name in payload.keys() {
+        if !fields.contains_key(name.as_str()) {
+            errors.insert(name.clone(), "unknown_field".into());
+        }
+    }
+    for (name, field) in fields {
+        let value = payload.get(name);
+        let empty = value.is_none() || matches!(value, Some(Value::Str(s)) if s.trim().is_empty());
+        let error = if !matches!(
+            field.field_type.as_str(),
+            "string" | "number" | "boolean" | "date" | "file"
+        ) {
+            Some("unsupported_type")
+        } else if empty && field.required.unwrap_or(true) {
+            Some("required")
+        } else if value.is_none() {
+            None
+        } else {
+            match (field.field_type.as_str(), value) {
+                ("string", Some(Value::Str(_))) => None,
+                ("number", Some(Value::Num(n))) if n.is_finite() => None,
+                ("boolean", Some(Value::Bool(_))) => None,
+                ("date", Some(Value::Str(s))) if valid_date(s) => None,
+                ("file", Some(Value::Str(id))) if attachments.contains(id) => None,
+                ("string", _) => Some("expected_string"),
+                ("number", _) => Some("expected_number"),
+                ("boolean", _) => Some("expected_boolean"),
+                ("date", _) => Some("invalid_date"),
+                ("file", _) => Some("invalid_file"),
+                _ => unreachable!(),
+            }
+        };
+        if let Some(error) = error {
+            errors.insert(name.into(), error.into());
+        }
+    }
+    errors
+}
+
+fn valid_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes
+            .iter()
+            .enumerate()
+            .any(|(i, b)| i != 4 && i != 7 && !b.is_ascii_digit())
+    {
+        return false;
+    }
+    let year: u32 = value[..4].parse().unwrap();
+    let month: u32 = value[5..7].parse().unwrap();
+    let day: u32 = value[8..].parse().unwrap();
+    let days = match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(400) || (year.is_multiple_of(4) && !year.is_multiple_of(100)) => {
+            29
+        }
+        2 => 28,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => 0,
+    };
+    year > 0 && day > 0 && day <= days
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_fields_require_real_iso_calendar_dates() {
+        for value in ["2026-10-04", "2000-02-29", "2024-02-29"] {
+            assert!(valid_date(value), "{value}");
+        }
+        for value in [
+            "1900-02-29",
+            "2026-02-29",
+            "2026-04-31",
+            "0000-01-01",
+            "2026-00-01",
+            "2026-01-00",
+            "2026-1-01",
+            "not-a-date",
+        ] {
+            assert!(!valid_date(value), "{value}");
+        }
+    }
 }

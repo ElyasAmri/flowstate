@@ -55,7 +55,12 @@ fn gate_flow() -> Value {
 fn ui_channel(id: &str, title: &str) -> Value {
     json!({
         "id": id, "title": title, "direction": "both",
-        "binding": { "kind": "ui" }, "accepts": [], "returns": []
+        "binding": { "kind": "ui" }, "accepts": [],
+        "returns": [{ "name": "submit", "fields": [
+            { "name": "applicant", "type": "string", "required": false },
+            { "name": "proof", "type": "string", "required": false },
+            { "name": "fine_id", "type": "string", "required": false }
+        ] }]
     })
 }
 
@@ -103,6 +108,95 @@ fn cleanup(db: &str) {
 async fn publish(app: &Router, id: &str) {
     let (s, body) = call(app, "POST", &format!("/api/flows/{id}/publish"), Some(json!({}))).await;
     assert_eq!(s, StatusCode::OK, "publish {id}: {body}");
+}
+
+#[tokio::test]
+async fn intake_rejects_invalid_fields_doors_and_attachments_before_creating_cases() {
+    let db = temp_db();
+    let uploads_dir = std::env::temp_dir().join(format!("fs-intake-{}", uuid::Uuid::new_v4()));
+    let mut core = Core::open(&db, registry(), None).unwrap();
+    core.uploads_dir = uploads_dir.clone();
+    let doc = core.save_upload("proof.png", "image/png", b"test").unwrap();
+    let api = app(Arc::new(core));
+    let mut channel = ui_channel("ch-app", "App");
+    channel["returns"] = json!([{ "name": "submit", "fields": [
+        { "name": "applicant", "type": "string" },
+        { "name": "credits", "type": "number" },
+        { "name": "consent", "type": "boolean" },
+        { "name": "on_date", "type": "date" },
+        { "name": "proof", "type": "file" },
+        { "name": "optional_count", "type": "number", "required": false }
+    ] }]);
+    call(&api, "PUT", "/api/channels/ch-app", Some(channel.clone())).await;
+    call(&api, "PUT", "/api/channels/ch-desk", Some(ui_channel("ch-desk", "Desk"))).await;
+    call(&api, "PUT", "/api/flows/gate", Some(gate_flow())).await;
+    publish(&api, "gate").await;
+    let valid = json!({ "applicant": "Student", "credits": 0, "consent": false,
+        "on_date": "2024-02-29", "proof": doc.id });
+    let endpoint = "/api/flows/gate/doors/n-door/submit";
+    for (field, value, code) in [
+        ("applicant", json!("  "), "required"),
+        ("applicant", json!(42), "expected_string"),
+        ("credits", json!("0"), "expected_number"),
+        ("consent", json!("false"), "expected_boolean"),
+        ("on_date", json!("2026-02-29"), "invalid_date"),
+        ("proof", json!("proof.png"), "invalid_file"),
+        ("outcome", json!("issued"), "unknown_field"),
+        ("optional_count", json!(""), "expected_number"),
+    ] {
+        let mut payload = valid.clone();
+        payload[field] = value;
+        let (status, error) = call(&api, "POST", endpoint,
+            Some(json!({ "payload": payload, "attachments": [doc.id] }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {error}");
+        assert_eq!(error["fieldErrors"][field], code);
+    }
+    let mut missing = valid.clone();
+    missing.as_object_mut().unwrap().remove("consent");
+    let (status, error) = call(&api, "POST", endpoint,
+        Some(json!({ "payload": missing, "attachments": [doc.id] }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["fieldErrors"]["consent"], "required");
+    for ids in [json!([]), json!([doc.id, doc.id]), json!([doc.id, "missing-upload"])] {
+        let (status, _) = call(&api, "POST", endpoint,
+            Some(json!({ "payload": valid, "attachments": ids }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    for door in ["n-agent", "n-gate", "missing"] {
+        let (status, _) = call(&api, "POST", &format!("/api/flows/gate/doors/{door}/submit"),
+            Some(json!({ "payload": valid, "attachments": [doc.id] }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    for (direction, binding) in [
+        ("outbound", json!({ "kind": "ui" })),
+        ("inbound", json!({ "kind": "service", "scope": "external" })),
+    ] {
+        let mut private_channel = channel.clone();
+        private_channel["direction"] = json!(direction);
+        private_channel["binding"] = binding;
+        call(&api, "PUT", "/api/channels/ch-app", Some(private_channel)).await;
+        let (status, _) = call(&api, "POST", endpoint,
+            Some(json!({ "payload": valid, "attachments": [doc.id] }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let cases: i64 = conn.query_row("SELECT COUNT(*) FROM cases", [], |row| row.get(0)).unwrap();
+    assert_eq!(cases, 0);
+    call(&api, "PUT", "/api/channels/ch-app", Some(channel)).await;
+    let (status, case) = call(&api, "POST", endpoint,
+        Some(json!({ "payload": valid, "attachments": [doc.id] }))).await;
+    assert_eq!(status, StatusCode::OK, "{case}");
+    let (_, audit) = call(&api, "GET", &format!("/api/runs/{}/audit", case["runId"].as_str().unwrap()), None).await;
+    assert_eq!(audit["events"][0]["detail"]["payload"]["consent"], false);
+    assert_eq!(audit["events"][0]["detail"]["payload"]["credits"].as_f64(), Some(0.0));
+    let (status, error) = call(&api, "POST", endpoint,
+        Some(json!({ "payload": valid, "attachments": [doc.id] }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["fieldErrors"]["_attachments"], "invalid_attachments");
+    drop(conn);
+    drop(api);
+    std::fs::remove_dir_all(uploads_dir).unwrap();
+    cleanup(&db);
 }
 
 #[tokio::test]
@@ -593,7 +687,7 @@ async fn citizen_routes_are_public_and_doors_expose_field_schemas() {
         &api,
         "POST",
         "/api/flows/gate/doors/n-door/submit",
-        Some(json!({ "payload": { "applicant": "Huda", "proof": "lease" } })),
+        Some(json!({ "payload": { "applicant_name": "Huda", "national_id": "12345678", "proof": "lease" } })),
     )
     .await;
     assert_eq!(s, StatusCode::OK);
@@ -1052,13 +1146,11 @@ async fn documents_upload_attach_and_serve() {
     assert_eq!(docs[0]["filename"], "lease-scan.png");
 
     // A second submission cannot steal an already-attached document.
-    let (_, case2) = call(&api, "POST", "/api/flows/gate/doors/n-door/submit",
+    let (s, error) = call(&api, "POST", "/api/flows/gate/doors/n-door/submit",
         Some(json!({ "payload": { "applicant": "X", "proof": "y" },
                      "attachments": [docs[0]["id"]] }))).await;
-    let ref2 = case2["referenceNo"].as_str().unwrap();
-    let r = api.clone().oneshot(with_token("GET",
-        &format!("/api/cases/{ref2}/documents"), tok, None)).await.unwrap();
-    assert_eq!(json_of(r).await.as_array().unwrap().len(), 0);
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(error["fieldErrors"]["_attachments"], "invalid_attachments");
 
     // Serving: bearer header works, ?access_token= works (for <img>), and
     // anonymous is refused.

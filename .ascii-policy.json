@@ -1,0 +1,5 @@
+{
+  "escape_allow": {
+    "web/src/lib/i18n.svelte.ts": "Arabic UI translations require Unicode escapes in this bilingual dictionary; literal non-ASCII and all other files remain checked."
+  }
+}

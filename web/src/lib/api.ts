@@ -60,6 +60,7 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public fieldErrors: Record<string, string> = {},
   ) {
     super(message);
   }
@@ -78,7 +79,7 @@ async function request<T>(
   const text = await resp.text();
   const body = text ? JSON.parse(text) : null;
   if (!resp.ok) {
-    throw new ApiError(resp.status, body?.error ?? `HTTP ${resp.status}`);
+    throw new ApiError(resp.status, body?.error ?? `HTTP ${resp.status}`, body?.fieldErrors ?? {});
   }
   return body as T;
 }
@@ -104,6 +105,30 @@ export async function uploadFile(file: File): Promise<DocumentView> {
   const body = await resp.json();
   if (!resp.ok) throw new ApiError(resp.status, body?.error ?? `HTTP ${resp.status}`);
   return body as DocumentView;
+}
+
+export function intakePayload(
+  fields: DoorField[],
+  values: Record<string, string>,
+  uploads: Record<string, string>,
+): Record<string, string | number | boolean> {
+  const payload: Record<string, string | number | boolean> = {};
+  for (const field of fields) {
+    const raw = field.type === "file" ? uploads[field.name] ?? "" : values[field.name] ?? "";
+    if (!raw.trim() && !field.required) continue;
+    if (field.type === "boolean" && (raw === "true" || raw === "false")) {
+      payload[field.name] = raw === "true";
+    } else if (field.type === "number" && raw.trim()) {
+      const number = Number(raw);
+      if (!Number.isFinite(number)) {
+        throw new ApiError(400, "invalid submission", { [field.name]: "expected_number" });
+      }
+      payload[field.name] = number;
+    } else {
+      payload[field.name] = raw;
+    }
+  }
+  return payload;
 }
 
 export const submit = (

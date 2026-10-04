@@ -36,6 +36,19 @@ const dict = {
     en: "Email or phone to notify you of the decision (optional)",
   },
   required: { ar: "مطلوب", en: "required" },
+  chooseValue: { ar: "\u0627\u062e\u062a\u0631 \u0625\u062c\u0627\u0628\u0629", en: "Choose an answer" },
+  yes: { ar: "\u0646\u0639\u0645", en: "Yes" },
+  no: { ar: "\u0644\u0627", en: "No" },
+  invalidFields: { ar: "\u064a\u0631\u062c\u0649 \u062a\u0635\u062d\u064a\u062d \u0627\u0644\u062d\u0642\u0648\u0644 \u0627\u0644\u0645\u062d\u062f\u062f\u0629 \u0648\u0625\u0639\u0627\u062f\u0629 \u0627\u0644\u0645\u062d\u0627\u0648\u0644\u0629.", en: "Correct the highlighted fields and try again." },
+  validation_required: { ar: "\u0647\u0630\u0627 \u0627\u0644\u062d\u0642\u0644 \u0645\u0637\u0644\u0648\u0628.", en: "This field is required." },
+  validation_expected_string: { ar: "\u0623\u062f\u062e\u0644 \u0646\u0635\u0627\u064b.", en: "Enter text." },
+  validation_expected_number: { ar: "\u0623\u062f\u062e\u0644 \u0631\u0642\u0645\u0627\u064b \u0635\u0627\u0644\u062d\u0627\u064b.", en: "Enter a valid number." },
+  validation_expected_boolean: { ar: "\u0627\u062e\u062a\u0631 \u0646\u0639\u0645 \u0623\u0648 \u0644\u0627.", en: "Choose yes or no." },
+  validation_invalid_date: { ar: "\u0623\u062f\u062e\u0644 \u062a\u0627\u0631\u064a\u062e\u0627\u064b \u0635\u0627\u0644\u062d\u0627\u064b.", en: "Enter a valid calendar date." },
+  validation_invalid_file: { ar: "\u0623\u0631\u0641\u0642 \u0645\u0644\u0641\u0627\u064b \u062a\u0645 \u0631\u0641\u0639\u0647 \u0628\u0646\u062c\u0627\u062d.", en: "Attach a successfully uploaded file." },
+  validation_invalid_attachments: { ar: "\u0623\u062d\u062f \u0627\u0644\u0645\u0631\u0641\u0642\u0627\u062a \u063a\u064a\u0631 \u0645\u062a\u0627\u062d. \u0627\u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641 \u0645\u0631\u0629 \u0623\u062e\u0631\u0649.", en: "An attachment is unavailable. Upload the file again." },
+  validation_unknown_field: { ar: "\u062a\u063a\u064a\u0631 \u0646\u0645\u0648\u0630\u062c \u0627\u0644\u0637\u0644\u0628. \u0623\u0639\u062f \u062a\u062d\u0645\u064a\u0644 \u0627\u0644\u0635\u0641\u062d\u0629 \u0642\u0628\u0644 \u0627\u0644\u0625\u0631\u0633\u0627\u0644.", en: "The submission contains an undeclared field. Reload the form before submitting." },
+  validation_unsupported_type: { ar: "\u062a\u0639\u0630\u0631 \u0627\u0633\u062a\u062e\u062f\u0627\u0645 \u0647\u0630\u0627 \u0627\u0644\u062d\u0642\u0644. \u062a\u0648\u0627\u0635\u0644 \u0645\u0639 \u0645\u0633\u0624\u0648\u0644 \u0627\u0644\u062e\u062f\u0645\u0629.", en: "This field is not supported. Contact the service administrator." },
   // statuses (case-level)
   status_running: { ar: "قيد المعالجة", en: "Processing" },
   status_awaiting_human: { ar: "قيد المراجعة", en: "Under review" },
@@ -75,6 +88,11 @@ export const lang = $state<{ current: Lang }>({ current: "ar" });
 
 export function t(key: Key): string {
   return dict[key][lang.current];
+}
+
+export function validationMessage(code: string): string {
+  const key = `validation_${code}`;
+  return key in dict ? t(key as Key) : t("error");
 }
 
 export function setLang(next: Lang): void {

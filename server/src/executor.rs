@@ -57,6 +57,7 @@ pub enum CoreError {
     NotFound(String),
     Conflict(String),
     BadRequest(String),
+    InvalidInput(BTreeMap<String, String>),
     Unauthorized(String),
     Forbidden(String),
     Internal(String),
@@ -671,6 +672,27 @@ impl Core {
                 ))
             })?;
         let ctx = self.run_context()?;
+        let channel = door.channel_id.as_ref().and_then(|id| ctx.channels.get(id));
+        let channel = channel.filter(|channel| {
+            matches!(channel.binding, crate::model::ChannelBinding::Ui)
+                && matches!(channel.direction.as_str(), "inbound" | "both")
+                && !flow.edges.iter().any(|edge| edge.to == door.id)
+        }).ok_or_else(|| CoreError::BadRequest("not a public entry door".into()))?;
+        let mut errors = crate::model::validate_intake(channel, &payload, attachments);
+        {
+            let conn = self.lock();
+            let mut seen = std::collections::BTreeSet::new();
+            for id in attachments {
+                let available = store::get_document(&conn, id)?
+                    .is_some_and(|document| document.case_id.is_none());
+                if !seen.insert(id) || !available {
+                    errors.insert("_attachments".into(), "invalid_attachments".into());
+                }
+            }
+        }
+        if !errors.is_empty() {
+            return Err(CoreError::InvalidInput(errors));
+        }
 
         // Execute (no lock): the engine walks the flow; agent calls may block.
         let mut effects = ServerEffects::new(&self.backends);
@@ -697,7 +719,9 @@ impl Core {
                 },
             )?;
             store::create_run(&tx, &run_id, &case_id, flow_id, flow_version, door_id)?;
-            store::associate_documents(&tx, &case_id, attachments)?;
+            if store::associate_documents(&tx, &case_id, attachments)? != attachments.len() {
+                return Err(CoreError::Conflict("an attachment is no longer available; submit again with an unclaimed upload".into()));
+            }
             let mut writer = EventWriter {
                 run_id: run_id.clone(),
                 seq: 0,

@@ -2,12 +2,14 @@
   import {
     listDoors,
     submit,
+    intakePayload,
+    ApiError,
     uploadFile,
     caseByReference,
     type Door,
     type CaseView,
   } from "../lib/api";
-  import { t, lang, setLang } from "../lib/i18n.svelte";
+  import { t, lang, setLang, validationMessage } from "../lib/i18n.svelte";
 
   let tab = $state<"submit" | "track">("submit");
   let doors = $state<Door[] | null>(null);
@@ -18,6 +20,7 @@
   let contact = $state("");
   let submitting = $state(false);
   let submitError = $state("");
+  let fieldErrors = $state<Record<string, string>>({});
   let submitted = $state<CaseView | null>(null);
 
   let trackRef = $state("");
@@ -43,6 +46,8 @@
       (d?.fields ?? []).map((f) => [f.name, f.default ?? ""]),
     );
     files = {};
+    fieldErrors = {};
+    submitError = "";
   }
 
   function selectDoor(i: number) {
@@ -55,28 +60,20 @@
     if (!door) return;
     submitting = true;
     submitError = "";
+    fieldErrors = {};
     try {
-      // Documents first: each file field uploads its file, the payload
-      // carries the filename (a readable flow variable), and the upload ids
-      // travel as attachments bound to the case.
+      // File fields carry upload IDs; filenames remain document metadata.
       const attachments: string[] = [];
-      const payload: Record<string, string | number | boolean> = {};
-      for (const f of door.fields) {
-        if (f.type === "file") {
-          const file = files[f.name];
-          if (file) {
-            const doc = await uploadFile(file);
-            attachments.push(doc.id);
-            payload[f.name] = file.name;
-          } else {
-            payload[f.name] = "";
-          }
-          continue;
-        }
-        const raw = values[f.name] ?? "";
-        payload[f.name] =
-          f.type === "number" && raw !== "" ? Number(raw) : raw;
+      const uploads: Record<string, string> = {};
+      for (const field of door.fields) {
+        if (field.type !== "file") continue;
+        const file = files[field.name];
+        if (!file) continue;
+        const doc = await uploadFile(file);
+        attachments.push(doc.id);
+        uploads[field.name] = doc.id;
       }
+      const payload = intakePayload(door.fields, values, uploads);
       submitted = await submit(
         door.flowId,
         door.doorId,
@@ -85,7 +82,8 @@
         attachments,
       );
     } catch (e) {
-      submitError = String(e);
+      fieldErrors = e instanceof ApiError ? e.fieldErrors : {};
+      submitError = Object.keys(fieldErrors).length ? "" : String(e);
     } finally {
       submitting = false;
     }
@@ -187,26 +185,37 @@
             {#if f.type === "file"}
               <input
                 type="file"
+                aria-invalid={!!fieldErrors[f.name]}
+                aria-describedby={fieldErrors[f.name] ? `error-${f.name}` : undefined}
                 accept="image/jpeg,image/png,image/webp,application/pdf"
                 required={f.required}
                 onchange={(e) => (files[f.name] = e.currentTarget.files?.[0] ?? null)}
               />
             {:else if f.type === "boolean"}
               <select
+                required={f.required}
+                aria-invalid={!!fieldErrors[f.name]}
+                aria-describedby={fieldErrors[f.name] ? `error-${f.name}` : undefined}
                 value={values[f.name] ?? ""}
                 onchange={(e) => (values[f.name] = e.currentTarget.value)}
               >
-                <option value="true">✓</option>
-                <option value="false">✗</option>
+                <option value="">{t("chooseValue")}</option>
+                <option value="true">{t("yes")}</option>
+                <option value="false">{t("no")}</option>
               </select>
             {:else}
               <input
                 dir="auto"
+                aria-invalid={!!fieldErrors[f.name]}
+                aria-describedby={fieldErrors[f.name] ? `error-${f.name}` : undefined}
                 type={f.type === "number" ? "number" : f.type === "date" ? "date" : "text"}
                 required={f.required}
                 value={values[f.name] ?? ""}
                 oninput={(e) => (values[f.name] = e.currentTarget.value)}
               />
+            {/if}
+            {#if fieldErrors[f.name]}
+              <span class="error" id={`error-${f.name}`}>{validationMessage(fieldErrors[f.name])}</span>
             {/if}
           </label>
         {/each}
@@ -220,7 +229,15 @@
           />
         </label>
 
-        {#if submitError}<p class="error">{submitError}</p>{/if}
+        {#if Object.keys(fieldErrors).length}
+          <div class="error" role="alert" data-testid="intake-errors">
+            <p>{t("invalidFields")}</p>
+            {#each Object.entries(fieldErrors).filter(([name]) => !door?.fields.some((f) => f.name === name)) as [name, code] (name)}
+              <p>{validationMessage(code)}</p>
+            {/each}
+          </div>
+        {/if}
+        {#if submitError}<p class="error" role="alert">{submitError}</p>{/if}
         <button class="primary" type="submit" disabled={submitting}>
           {submitting ? t("submitting") : t("submitBtn")}
         </button>

@@ -117,6 +117,34 @@ The Tauri studio switches from local `.flowstate/` files to these endpoints in
 Phase 2; the compiled maestro YAML remains available as an export artifact
 from the studio, not something the server consumes.
 
+## Current intake contract
+
+The submission endpoint enforces a public entry door: a channel node with no
+incoming edge, bound to an inbound/both UI channel. Declared `returns` fields
+use the same first-declaration-wins union as door discovery. Undeclared payload
+keys are rejected, including attempts to seed workflow-only variables.
+
+Required fields default to required and reject missing/blank input. Numbers and
+booleans must be JSON numbers/booleans (`0` and `false` are valid); dates must be
+real `YYYY-MM-DD` dates. Omit blank optional fields instead of sending a string
+for an optional number/boolean/date. Unknown field types fail closed.
+
+**File-field contract change:** the field value is the upload ID, not a filename,
+and the ID must also occur in `attachments`. Filenames remain document metadata.
+All attachment IDs must be unique, exist, and be unclaimed. A case cannot silently
+lose an attachment because another submission already claimed it.
+
+Validation failures return HTTP 400 with an `error` summary and `fieldErrors`
+map of field names to stable codes (`required`, `expected_string`,
+`expected_number`, `expected_boolean`, `invalid_date`, `invalid_file`,
+`unknown_field`, `unsupported_type`). `_attachments: invalid_attachments` reports
+unavailable/duplicate uploads. The citizen surface translates these codes.
+
+This is not applicant identity or ownership verification (#5), durable intake
+before execution (#11), or full idempotency (#12). A concurrent attachment claim
+is rechecked transactionally at persistence, but effects still execute before
+that transaction. Authenticated drafts and authoritative prefilling remain in #7.
+
 ## Milestones
 
 1. **M1 — deterministic spine.** Schema + engine walking action/decision/
@@ -136,9 +164,10 @@ from the studio, not something the server consumes.
    re-fire it); startup recovery applies resolutions whose process died
    between reserve and apply; transient agent failures (timeout/connect/
    429/5xx) retry with exponential backoff; concurrent submits tested.
-   Durability framing: everything *acknowledged* (case created, task
-   reserved, timer armed) survives kill -9 — an unacknowledged in-flight
-   submit dies with its HTTP request, which is the correct contract.
+   Durability limitation: persisted cases, reserved tasks, and armed timers have
+   recovery paths, but an initial submission still executes before persistence.
+   Durable receipt before execution and external-effect reconciliation are
+   tracked in GitHub #11 and #12; do not present these as complete crash safety.
 4. **M4 — audit + API polish + the deferred hard parts.** Structured agent
    output + the uncertainty escalation hook (from M2/M3 scope); Postgres and
    the SKIP LOCKED job queue; hash-chain verification endpoint exists — add
