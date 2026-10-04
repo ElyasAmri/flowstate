@@ -4,7 +4,7 @@
 //
 //   <this file>("<req_id>", { action, selector, ... });
 //
-// Everything stays inside the function scope -- crucially, nothing is declared
+// Everything stays inside the function scope: crucially, nothing is declared
 // at global scope, so re-injecting for the next action cannot collide with a
 // previous injection. (A top-level `const` would throw "already declared" on the
 // second eval and silently break every action after the first.)

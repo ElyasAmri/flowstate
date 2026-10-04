@@ -44,7 +44,7 @@ impl Pending {
     }
 
     /// Fire the waiter for `req_id` (from the result-event listener). Unknown ids
-    /// are dropped silently -- the request may have already timed out.
+    /// are dropped silently: the request may have already timed out.
     pub fn resolve(&self, req_id: &str, result: Result<Value, String>) {
         if let Some(tx) = self.take(req_id) {
             let _ = tx.send(result);
@@ -52,12 +52,29 @@ impl Pending {
     }
 }
 
-/// True for actions that run JS inside a webview (and thus reply asynchronously).
-pub fn is_webview_action(action: &str) -> bool {
-    matches!(
-        action,
-        "read" | "find" | "click" | "type" | "eval" | "invoke"
-    )
+/// Where an action runs. The name is forwarded verbatim (a webview action
+/// becomes bridge JS, a backend one is matched in [`backend_action`]); this
+/// only decides the execution path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionTier {
+    /// `batch`: a list of sub-actions that may mix the other two tiers, so it
+    /// always runs on the async path.
+    Batch,
+    /// Runs JS inside a webview and replies asynchronously.
+    Webview,
+    /// Runs synchronously against the `AppHandle` (unknown names land here
+    /// and are rejected by [`backend_action`]).
+    Backend,
+}
+
+impl ActionTier {
+    pub fn of(action: &str) -> Self {
+        match action {
+            "batch" => ActionTier::Batch,
+            "read" | "find" | "click" | "type" | "eval" | "invoke" => ActionTier::Webview,
+            _ => ActionTier::Backend,
+        }
+    }
 }
 
 /// Run a backend-tier action synchronously against the AppHandle.
@@ -141,13 +158,10 @@ async fn run_one<R: Runtime>(
     payload: &Value,
 ) -> Result<Value, String> {
     let action = payload.get("action").and_then(|x| x.as_str()).unwrap_or("");
-    if action == "batch" {
-        return Err("nested batch is not allowed".to_string());
-    }
-    if is_webview_action(action) {
-        webview_action(app, pending, req_id, payload).await
-    } else {
-        backend_action(app, action, payload)
+    match ActionTier::of(action) {
+        ActionTier::Batch => Err("nested batch is not allowed".to_string()),
+        ActionTier::Webview => webview_action(app, pending, req_id, payload).await,
+        ActionTier::Backend => backend_action(app, action, payload),
     }
 }
 
@@ -222,7 +236,7 @@ const BRIDGE_JS: &str = include_str!("bridge.js");
 
 /// Build the eval script: the bridge arrow function invoked with the req_id and
 /// payload (both JSON-encoded for safe injection). Keeping the values as call
-/// arguments -- rather than top-level `const`s -- means repeated injections
+/// arguments (rather than top-level `const`s) means repeated injections
 /// never collide ("already declared"), which would otherwise break every action
 /// after the first.
 fn build_js(req_id: &str, payload: &Value) -> String {
@@ -259,14 +273,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn webview_actions_are_classified() {
+    fn actions_are_classified_by_tier() {
         for a in ["read", "find", "click", "type", "eval", "invoke"] {
-            assert!(is_webview_action(a), "{a} should be a webview action");
+            assert_eq!(ActionTier::of(a), ActionTier::Webview, "{a}");
         }
-        // `batch` is routed by name before the webview check (see lib::dispatch),
-        // so it must not classify as a webview action itself.
-        for a in ["list_windows", "emit", "window", "batch", "bogus"] {
-            assert!(!is_webview_action(a), "{a} should not be a webview action");
+        assert_eq!(ActionTier::of("batch"), ActionTier::Batch);
+        for a in ["list_windows", "emit", "window", "bogus"] {
+            assert_eq!(ActionTier::of(a), ActionTier::Backend, "{a}");
         }
     }
 

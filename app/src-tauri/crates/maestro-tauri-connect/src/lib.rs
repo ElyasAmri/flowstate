@@ -13,8 +13,8 @@
 //! ```
 //!
 //! Direction of the link: the app is the WebSocket *client*. It discovers a
-//! running maestro from `~/.maestro/servers/<port>.json`, dials that server's
-//! `/ext` route, and registers as kind `"desktop"` -- exactly how the Chrome
+//! running maestro from `~/.config/maestro/servers/<port>.json`, dials that server's
+//! `/ext` route, and registers as kind `"desktop"`, exactly how the Chrome
 //! extension attaches. There is no server hosted in the app, and nothing happens
 //! until maestro issues a request frame. When no maestro is running the connector
 //! simply retries quietly in the background, so `attach` is always safe to call.
@@ -31,10 +31,9 @@ use tauri::{AppHandle, Listener, Runtime};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
-use actions::{
-    backend_action, batch_action, is_webview_action, webview_action, Pending, RESULT_EVENT,
-};
-use discovery::{discover_all, forget, Server};
+use actions::{backend_action, batch_action, webview_action, ActionTier, Pending, RESULT_EVENT};
+pub use discovery::project_dir;
+use discovery::{discover_all, Server};
 
 /// Must equal the harness `MAP_PROTOCOL_VERSION`; the server rejects a mismatch.
 const PROTOCOL_VERSION: u32 = 1;
@@ -88,7 +87,6 @@ async fn connect_loop<R: Runtime>(app: AppHandle<R>, pending: Pending) {
     loop {
         let mut attached = false;
         for server in discover_all() {
-            let port = server.port;
             match connect_once(&app, &pending, server).await {
                 // Registered, ran a session, then the socket closed: reconnect
                 // promptly rather than walking the rest of the candidate list.
@@ -100,15 +98,10 @@ async fn connect_loop<R: Runtime>(app: AppHandle<R>, pending: Pending) {
                 // candidate. Ambiguous (could be a live server's transient
                 // hiccup), so its lockfile is left alone.
                 Ok(false) => {}
-                // Dial failed/timed out, or the server said "unauthorized":
-                // either way the lockfile no longer describes a listener we
-                // can use (crashed owner, or the port was reused by something
-                // else). Prune it so it is not retried on every future sweep --
-                // otherwise dead entries accumulate under ~/.maestro/servers
-                // forever and slow down every reconnect.
+                // Discovery files belong to the server. A timeout or rejection
+                // does not prove the owner is dead; leave them for it to manage.
                 Err(e) => {
                     log::debug!("maestro-connect: {e}");
-                    forget(port);
                 }
             }
         }
@@ -124,7 +117,7 @@ async fn connect_loop<R: Runtime>(app: AppHandle<R>, pending: Pending) {
 /// One connection attempt against a specific `server`: dial, register, then pump
 /// frames until the socket closes. Returns `Ok(true)` if we registered and ran
 /// a session, `Ok(false)` if the socket closed before registering, and `Err`
-/// with a reason if the dial failed or the server rejected us -- the caller uses
+/// with a reason if the dial failed or the server rejected us; the caller uses
 /// this to decide whether to try the next candidate.
 async fn connect_once<R: Runtime>(
     app: &AppHandle<R>,
@@ -185,6 +178,7 @@ async fn connect_once<R: Runtime>(
             }
             "error" => {
                 let m = v.get("message").and_then(|x| x.as_str()).unwrap_or("error");
+                writer.abort();
                 return Err(format!("registration rejected: {m}"));
             }
             "ping" => {
@@ -233,21 +227,25 @@ fn dispatch<R: Runtime>(
         .to_string();
 
     log::debug!("maestro-connect: handling desktop request {req_id} ({action})");
-    if action == "batch" {
+    match ActionTier::of(&action) {
         // A batch may mix webview and backend sub-actions, so it always runs on
         // the async path (the read loop keeps pumping while it is in flight).
-        tauri::async_runtime::spawn(async move {
-            let result = batch_action(&app, &pending, &req_id, &payload).await;
+        ActionTier::Batch => {
+            tauri::async_runtime::spawn(async move {
+                let result = batch_action(&app, &pending, &req_id, &payload).await;
+                send_response(&out, &req_id, result);
+            });
+        }
+        ActionTier::Webview => {
+            tauri::async_runtime::spawn(async move {
+                let result = webview_action(&app, &pending, &req_id, &payload).await;
+                send_response(&out, &req_id, result);
+            });
+        }
+        ActionTier::Backend => {
+            let result = backend_action(&app, &action, &payload);
             send_response(&out, &req_id, result);
-        });
-    } else if is_webview_action(&action) {
-        tauri::async_runtime::spawn(async move {
-            let result = webview_action(&app, &pending, &req_id, &payload).await;
-            send_response(&out, &req_id, result);
-        });
-    } else {
-        let result = backend_action(&app, &action, &payload);
-        send_response(&out, &req_id, result);
+        }
     }
 }
 

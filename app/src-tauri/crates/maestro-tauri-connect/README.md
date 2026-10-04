@@ -1,15 +1,24 @@
 # maestro-tauri-connect
 
-Embed in a [Tauri](https://tauri.app) app so a running [maestro](../../README.md)
+Embed in a [Tauri](https://tauri.app) app so a running [maestro](https://github.com/ElyasAmri/maestro)
 can drive it -- windows, DOM, and Rust backend -- through maestro's `desktop`
 tool.
+
+## Vendored source
+
+Based on `crates/tauri-connect` at Maestro commit
+`fee00e6bee16d8bfc2c3a2811a0d2f97e14621ff` (crate version `0.1.0`).
+Local patches share project resolution with Flowstate (`FLOWSTATE_PROJECT_DIR`,
+then `MAESTRO_PROJECT_DIR`, then cwd), leave server-owned discovery files intact
+on connection failures, abort the writer on rejection, and test home precedence.
+Preserve these patches when refreshing from upstream.
 
 ## How it works
 
 The app is the WebSocket **client**. On startup the connector:
 
-1. Discovers a running maestro from `~/.maestro/servers/<port>.json` (the same
-   lockfiles the VSCode extension and Chrome native host read), or from the
+1. Discovers a running maestro from `~/.config/maestro/servers/<port>.json`
+   (overridden by `MAESTRO_HOME`, then `XDG_CONFIG_HOME/maestro`), or from the
    `MAESTRO_SERVER_PORT` + `MAESTRO_TOKEN` environment pair.
 2. Dials that server's `/ext` route and registers as kind `"desktop"` -- exactly
    how the Chrome extension attaches.
@@ -25,7 +34,7 @@ Add the dependency (path, git, or a published version):
 
 ```toml
 [dependencies]
-maestro-tauri-connect = { path = "../crates/maestro-tauri-connect" }
+maestro-tauri-connect = { path = "crates/maestro-tauri-connect" }
 ```
 
 Call `attach` once in your Tauri `setup`:
@@ -39,8 +48,8 @@ tauri::Builder::default()
     // ...
 ```
 
-That is the whole integration. `attach` is generic over the Tauri `Runtime` and
-reads no app-specific config, so the same call works in any Tauri app.
+That is the whole integration. `attach` is generic over the Tauri `Runtime`.
+Flowstate uses the exported `project_dir` resolver for the editor and discovery.
 
 ## Actions
 
@@ -65,6 +74,8 @@ Every action targets the window named by `label` (defaults to `"main"`).
 
 ## Requirements
 
+- Install the desktop utility with `maestro ext --install desktop` and enable
+  `utilities.desktop.enabled` in the project's `.maestro/config.json`.
 - The app's capabilities must allow the frontend to emit events
   (`core:event:default`, included in `core:default`). The webview tier reports
   results by emitting `maestro://desktop-result`.

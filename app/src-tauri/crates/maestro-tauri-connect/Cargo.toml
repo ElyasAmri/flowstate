@@ -1,7 +1,6 @@
-# VENDORED from the private maestro repo (github.com/ElyasAmri/maestro,
-# crates/maestro-tauri-connect @ 77c4fef). Vendored so this repo builds from a
-# fresh clone; the app only attaches it in debug builds (see src-tauri lib.rs).
-# To update: cp -r ~/workspace/maestro/crates/maestro-tauri-connect/{Cargo.toml,README.md,src} here.
+# Vendored from github.com/ElyasAmri/maestro, crates/tauri-connect
+# at fee00e6bee16d8bfc2c3a2811a0d2f97e14621ff. See README.md for local patches.
+# Attached only in debug builds; no sibling checkout is required.
 [package]
 name = "maestro-tauri-connect"
 version = "0.1.0"

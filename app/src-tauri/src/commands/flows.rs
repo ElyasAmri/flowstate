@@ -101,14 +101,11 @@ pub struct FlowMeta {
 
 /// Resolve the project directory whose `.flowstate/flows/` the editor manages.
 ///
-/// `FLOWSTATE_PROJECT_DIR` overrides (keeps integration/e2e tests hermetic);
-/// otherwise the process cwd is used.
+/// `FLOWSTATE_PROJECT_DIR` overrides `MAESTRO_PROJECT_DIR`, then the process cwd.
+/// Shared with connector discovery so both select the same project.
 #[tauri::command]
 pub fn project_dir() -> Result<String, String> {
-    if let Ok(p) = std::env::var("FLOWSTATE_PROJECT_DIR") {
-        return Ok(p);
-    }
-    std::env::current_dir()
+    maestro_tauri_connect::project_dir()
         .map(|p| p.display().to_string())
         .map_err(|e| e.to_string())
 }
