@@ -243,12 +243,14 @@ impl EventWriter {
         store::append_event(
             conn,
             &self.run_id,
-            self.seq,
-            kind,
-            node_id,
-            &detail_str,
-            &hash,
-            &self.prev,
+            &store::NewEvent {
+                seq: self.seq,
+                kind,
+                node_id,
+                detail_json: &detail_str,
+                hash: &hash,
+                prev_hash: &self.prev,
+            },
         )?;
         self.prev = hash;
         self.seq += 1;
@@ -684,13 +686,15 @@ impl Core {
             let tx = guard.transaction().map_err(CoreError::from)?;
             store::create_case(
                 &tx,
-                &case_id,
-                &reference,
-                flow_id,
-                flow_version,
-                contact,
-                &serde_json::to_string(&payload)?,
-                "running",
+                &store::NewCase {
+                    id: &case_id,
+                    reference_no: &reference,
+                    flow_id,
+                    flow_version,
+                    contact,
+                    payload_json: &serde_json::to_string(&payload)?,
+                    status: "running",
+                },
             )?;
             store::create_run(&tx, &run_id, &case_id, flow_id, flow_version, door_id)?;
             store::associate_documents(&tx, &case_id, attachments)?;
@@ -1381,12 +1385,14 @@ fn save_snapshot(
     store::save_run_state(
         conn,
         run_id,
-        run_status,
-        engine.current_id.as_deref(),
-        &serde_json::to_string(&engine.vars)?,
-        &engine.result,
-        &engine.error,
-        event_count,
+        &store::RunState {
+            status: run_status,
+            current_node: engine.current_id.as_deref(),
+            vars_json: &serde_json::to_string(&engine.vars)?,
+            result: &engine.result,
+            error: &engine.error,
+            event_count,
+        },
     )?;
     store::set_case_status(conn, case_id, case_status)?;
     if matches!(case_status, "done" | "failed") {

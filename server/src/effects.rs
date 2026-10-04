@@ -238,6 +238,22 @@ fn chat_completion_once(
         })
 }
 
+/// Resolve a backend's API key: inline, else the named environment variable.
+/// No `.env.local` fallback: the service takes secrets from its environment.
+fn resolve_key(backend: &Backend) -> Result<String, String> {
+    if let Some(k) = &backend.api_key {
+        return Ok(k.clone());
+    }
+    if let Some(env_name) = &backend.api_key_env {
+        return std::env::var(env_name)
+            .map_err(|_| format!("API key env {env_name} not set for backend {:?}", backend.name));
+    }
+    Err(format!(
+        "backend {:?} has no api_key or api_key_env",
+        backend.name
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,21 +294,4 @@ mod tests {
         assert_eq!(out, Err("bad request".to_string()));
         assert_eq!(calls, 1);
     }
-}
-
-/// Resolve a backend's API key: inline, else the named environment variable.
-/// (No `.env.local` fallback here — the service takes secrets from its
-/// environment, the standard for deployed processes.)
-fn resolve_key(backend: &Backend) -> Result<String, String> {
-    if let Some(k) = &backend.api_key {
-        return Ok(k.clone());
-    }
-    if let Some(env_name) = &backend.api_key_env {
-        return std::env::var(env_name)
-            .map_err(|_| format!("API key env {env_name} not set for backend {:?}", backend.name));
-    }
-    Err(format!(
-        "backend {:?} has no api_key or api_key_env",
-        backend.name
-    ))
 }

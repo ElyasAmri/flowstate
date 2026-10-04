@@ -266,20 +266,29 @@ pub struct CaseRow {
     pub status: String,
 }
 
-pub fn create_case(
-    conn: &Connection,
-    id: &str,
-    reference_no: &str,
-    flow_id: &str,
-    flow_version: i64,
-    contact: Option<&str>,
-    payload_json: &str,
-    status: &str,
-) -> Result<()> {
+pub struct NewCase<'a> {
+    pub id: &'a str,
+    pub reference_no: &'a str,
+    pub flow_id: &'a str,
+    pub flow_version: i64,
+    pub contact: Option<&'a str>,
+    pub payload_json: &'a str,
+    pub status: &'a str,
+}
+
+pub fn create_case(conn: &Connection, case: &NewCase<'_>) -> Result<()> {
     conn.execute(
         "INSERT INTO cases (id, reference_no, flow_id, flow_version, contact, payload, status)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![id, reference_no, flow_id, flow_version, contact, payload_json, status],
+        params![
+            case.id,
+            case.reference_no,
+            case.flow_id,
+            case.flow_version,
+            case.contact,
+            case.payload_json,
+            case.status,
+        ],
     )?;
     Ok(())
 }
@@ -357,21 +366,29 @@ pub fn create_run(
     Ok(())
 }
 
-pub fn save_run_state(
-    conn: &Connection,
-    run_id: &str,
-    status: &str,
-    current_node: Option<&str>,
-    vars_json: &str,
-    result: &str,
-    error: &str,
-    event_count: i64,
-) -> Result<()> {
+pub struct RunState<'a> {
+    pub status: &'a str,
+    pub current_node: Option<&'a str>,
+    pub vars_json: &'a str,
+    pub result: &'a str,
+    pub error: &'a str,
+    pub event_count: i64,
+}
+
+pub fn save_run_state(conn: &Connection, run_id: &str, state: &RunState<'_>) -> Result<()> {
     conn.execute(
         "UPDATE runs SET status = ?2, current_node = ?3, vars = ?4, result = ?5,
                 error = ?6, event_count = ?7, updated_at = datetime('now')
          WHERE id = ?1",
-        params![run_id, status, current_node, vars_json, result, error, event_count],
+        params![
+            run_id,
+            state.status,
+            state.current_node,
+            state.vars_json,
+            state.result,
+            state.error,
+            state.event_count,
+        ],
     )?;
     Ok(())
 }
@@ -424,20 +441,28 @@ pub struct EventRow {
     pub created_at: String,
 }
 
-pub fn append_event(
-    conn: &Connection,
-    run_id: &str,
-    seq: i64,
-    kind: &str,
-    node_id: Option<&str>,
-    detail_json: &str,
-    hash: &str,
-    prev_hash: &str,
-) -> Result<()> {
+pub struct NewEvent<'a> {
+    pub seq: i64,
+    pub kind: &'a str,
+    pub node_id: Option<&'a str>,
+    pub detail_json: &'a str,
+    pub hash: &'a str,
+    pub prev_hash: &'a str,
+}
+
+pub fn append_event(conn: &Connection, run_id: &str, event: &NewEvent<'_>) -> Result<()> {
     conn.execute(
         "INSERT INTO run_events (run_id, seq, kind, node_id, detail, hash, prev_hash)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![run_id, seq, kind, node_id, detail_json, hash, prev_hash],
+        params![
+            run_id,
+            event.seq,
+            event.kind,
+            event.node_id,
+            event.detail_json,
+            event.hash,
+            event.prev_hash,
+        ],
     )?;
     Ok(())
 }

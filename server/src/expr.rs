@@ -420,7 +420,7 @@ mod tests {
         // Non-numeric falls back to string ordering: "b" > "a".
         assert!(eval_guard("'b' > 'a'", &ctx));
         // Empty string counts as 0 in numeric context.
-        assert!(eval_guard("'' == 0", &ctx) == false); // eq is by string form: "" != "0"
+        assert!(!eval_guard("'' == 0", &ctx)); // eq is by string form: "" != "0"
         assert!(eval_guard("'' < 1", &ctx)); // ordering is numeric: 0 < 1
     }
 }
