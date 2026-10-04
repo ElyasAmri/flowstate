@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, onDestroy, untrack } from "svelte";
   import { FlowEditor, slugifyFlowName, type SaveState } from "../flow/editor.svelte";
   import {
     blankFlow,
@@ -45,27 +45,35 @@
   const seed = fixture ? structuredClone(fixture) : blankFlow(initialId);
   const editor = new FlowEditor(seed);
 
-  // On mount, prefer a previously-saved copy of this flow from the backend
-  // library; otherwise persist the seed so there's always a file on disk to
-  // round-trip against. No-op (load returns false) outside Tauri.
-  onMount(() => {
-    void (async () => {
-      const loaded = await editor.load(initialId);
-      if (!loaded) await editor.save();
-      // Load the channel registry for color/icon derivation. Off-Tauri the
-      // backend yields an empty registry; in demo mode fall back to the bundled
-      // example channels (which the worked-example flow references) so colors
-      // resolve.
+  let ready = $state(false);
+  let setupError = $state<string | null>(null);
+  async function initialize() {
+    ready = false;
+    setupError = null;
+    try {
+      await editor.load(initialId);
+      if (editor.loadError) return;
       const registry = await loadRegistry();
       editor.setChannels(
         Object.keys(registry).length || !demoMode
           ? registry
           : toRegistry(exampleChannels),
       );
-    })();
+      ready = true;
+    } catch (e) {
+      setupError = String(e);
+    }
+  }
 
+  onMount(() => {
+    void initialize();
     window.addEventListener("keydown", handleKeydown);
     return () => window.removeEventListener("keydown", handleKeydown);
+  });
+
+  onDestroy(() => {
+    clearTimeout(saveTimer);
+    if (ready) void editor.save();
   });
 
   /** True when the keystroke targets a text field (let the browser handle it). */
@@ -84,9 +92,15 @@
   // Ctrl/Cmd+Z = undo; Ctrl/Cmd+Shift+Z and Ctrl/Cmd+Y = redo. Ignored while
   // typing in a field so the browser's own text undo still works there.
   function handleKeydown(e: KeyboardEvent) {
-    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-    if (isTyping(e.target)) return;
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || !ready) return;
     const key = e.key.toLowerCase();
+    if (key === "s") {
+      e.preventDefault();
+      clearTimeout(saveTimer);
+      void persistAndCompile();
+      return;
+    }
+    if (isTyping(e.target)) return;
     if (key === "z" && !e.shiftKey) {
       if (editor.undo()) e.preventDefault();
     } else if ((key === "z" && e.shiftKey) || key === "y") {
@@ -98,57 +112,35 @@
   // fails; a successful auto-compile clears it silently.
   let compileResult = $state<{ lines: string[] } | null>(null);
 
-  // Persist the flow, then (if it's runnable) compile it to a maestro flow. Both
-  // happen automatically on every edit -- there is no manual Save/Compile button.
-  // Persist the flow, then (if it's runnable) compile it to a maestro flow. Both
-  // happen automatically on every edit -- there is no manual Save/Compile button.
-  // We only surface genuine validation errors; the off-Tauri "nowhere to write"
-  // outcome (dev/browser) isn't user-actionable, so it's silenced.
+  // Save before compiling; failed writes remain visible and retryable.
   async function persistAndCompile() {
-    await editor.save();
-    const r = await editor.compileToMaestro();
-    if (r.ok || r.errors.some((e) => e.includes("Not running under Tauri"))) {
-      compileResult = null;
-      return;
+    if (!ready || !(await editor.save())) return;
+    try {
+      const r = await editor.compileToMaestro();
+      compileResult = r.ok || r.errors.some((e) => e.includes("Not running under Tauri"))
+        ? null : { lines: r.errors };
+    } catch (e) {
+      compileResult = { lines: [String(e)] };
     }
-    compileResult = { lines: r.errors };
   }
 
-  // Debounced auto save + compile: whenever the flow changes, persist and compile
-  // ~400ms later. We read the flow fields the effect should depend on, then
-  // schedule the work.
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
-  let firstRun = true;
   $effect(() => {
-    // Establish reactive dependencies on the document being edited.
     JSON.stringify(editor.flow);
-    // Skip the initial run; mount handles the first persist/load deliberately.
-    if (firstRun) {
-      firstRun = false;
-      return;
-    }
-    clearTimeout(saveTimer);
+    if (!ready) return;
+    if (!untrack(() => editor.isDirty())) return;
     saveTimer = setTimeout(() => void persistAndCompile(), 400);
-    // On teardown (flow switch via {#key} remount, or unmount) flush a pending
-    // write instead of dropping it: editing then immediately switching/leaving
-    // would otherwise lose the last <400ms of edits. `save()` is a no-op when
-    // clean, so an already-saved flow flushes nothing.
-    return () => {
-      clearTimeout(saveTimer);
-      void editor.save();
-    };
+    return () => clearTimeout(saveTimer);
   });
 
-  /** Persist any pending edits, then return to the flow selector. */
-  function handleBack() {
+  async function handleBack() {
     clearTimeout(saveTimer);
-    void editor.save();
-    onback();
+    if (!ready || await editor.save()) onback();
   }
 
   // Human-readable save indicator.
   const saveLabel: Record<SaveState, string> = {
-    idle: "",
+    idle: "Unsaved changes",
     saving: "Saving…",
     saved: "Saved",
     error: "Save failed",
@@ -342,6 +334,7 @@
           title="Rename flow (and its file name)"
           aria-label="Rename flow"
           data-testid="rename"
+          disabled={!ready}
           onclick={startRename}>✎</button
         >
       {/if}
@@ -354,7 +347,7 @@
           title="Undo (Ctrl+Z)"
           aria-label="Undo"
           data-testid="undo"
-          disabled={!editor.canUndo}
+          disabled={!ready || !editor.canUndo}
           onclick={() => editor.undo()}>↶ Undo</button
         >
         <button
@@ -363,12 +356,13 @@
           title="Redo (Ctrl+Shift+Z)"
           aria-label="Redo"
           data-testid="redo"
-          disabled={!editor.canRedo}
+          disabled={!ready || !editor.canRedo}
           onclick={() => editor.redo()}>↷ Redo</button
         >
       </div>
-      {#if saveLabel[editor.saveState]}
+      {#if ready && saveLabel[editor.saveState]}
         <span
+          role="status"
           class="text-xs {editor.saveState === 'error'
             ? 'text-rose-500'
             : 'text-zinc-400'}"
@@ -383,10 +377,27 @@
         class="rounded-lg border border-black/10 px-2.5 py-1 text-xs font-medium hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/10"
         title="Deploy this flow to a runtime server and publish a version"
         data-testid="deploy-open"
+        disabled={!ready}
         onclick={() => (deployOpen = !deployOpen)}>↑ Deploy</button
       >
     </div>
   </header>
+
+  {#if editor.loadError || setupError}
+    <div role="alert" class="border-b border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:bg-rose-950 dark:text-rose-200" data-testid="load-error">
+      <p>Could not open this flow. Existing files have not been replaced.</p>
+      <p class="font-mono text-xs">{editor.loadError ?? setupError}</p>
+      <button type="button" class="mt-2 underline" onclick={initialize}>Retry loading</button>
+    </div>
+  {:else if !ready}
+    <p role="status" class="px-4 py-3 text-sm text-zinc-500">Loading flow&hellip;</p>
+  {/if}
+  {#if editor.saveError}
+    <div role="alert" class="border-b border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-800 dark:bg-rose-950 dark:text-rose-200" data-testid="save-error">
+      <p>Changes have not been saved: {editor.saveError}</p>
+      <button type="button" class="underline" disabled={editor.saveState === "saving"} onclick={persistAndCompile}>Retry save</button>
+    </div>
+  {/if}
 
   {#if compileResult}
     <div
@@ -408,7 +419,7 @@
     </div>
   {/if}
 
-  <div class="relative flex min-h-0 flex-1">
+  <div class="relative flex min-h-0 flex-1" inert={!ready}>
     <NodePalette onadd={handleAdd} />
     <div class="min-h-0 flex-1">
       <FlowCanvas {editor} {activeNodeId} {activeEdgeId} {fitBox} onnodeactivate={handleNodeActivate} />

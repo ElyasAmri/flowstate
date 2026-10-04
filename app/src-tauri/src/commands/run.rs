@@ -3,7 +3,7 @@
 //! The interpreter that walks an authored flow lives in the frontend
 //! (`app/src/lib/flow/run/`); it stays deterministic and testable by delegating
 //! the only two impure node kinds to these commands: `run_shell` executes an
-//! action node's command, and `run_agent` calls Fanar for an agent node. Both
+//! action node's command, and `run_agent` calls a configured agent backend. Both
 //! run relative to the project dir so they see the same `.maestro/` config the
 //! Compile step writes to.
 
@@ -56,10 +56,7 @@ pub fn run_shell(dir: String, command: String) -> Result<ShellResult, String> {
         c.args(["-c", &command]);
         c
     };
-    let output = cmd
-        .current_dir(&dir)
-        .output()
-        .map_err(|e| e.to_string())?;
+    let output = cmd.current_dir(&dir).output().map_err(|e| e.to_string())?;
     let mut text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let err = String::from_utf8_lossy(&output.stderr);
     if !err.trim().is_empty() {
@@ -80,23 +77,59 @@ struct BackendSpec {
     name: String,
     base_url: String,
     model: String,
+    #[serde(default = "default_backend_kind")]
+    kind: String,
     #[serde(default)]
     api_key: Option<String>,
     #[serde(default)]
     api_key_env: Option<String>,
 }
 
-/// Find the named backend in `<dir>/.maestro/backends.json`.
-fn load_backend(dir: &str, name: &str) -> Result<BackendSpec, String> {
+fn default_backend_kind() -> String {
+    "openai".into()
+}
+
+impl BackendSpec {
+    fn supported(&self) -> bool {
+        matches!(self.kind.as_str(), "openai" | "openai-prompted")
+    }
+}
+
+#[derive(Serialize)]
+pub struct AgentBackend {
+    name: String,
+    model: String,
+}
+
+fn load_backends(dir: &str) -> Result<Vec<BackendSpec>, String> {
     let path = Path::new(dir).join(".maestro").join("backends.json");
     let raw =
         std::fs::read_to_string(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
-    let specs: Vec<BackendSpec> =
-        serde_json::from_str(&raw).map_err(|e| format!("parsing backends.json: {e}"))?;
-    specs
+    serde_json::from_str(&raw).map_err(|e| format!("parsing backends.json: {e}"))
+}
+
+/// List only chat-completions backends, never credentials or environment values.
+#[tauri::command]
+pub fn list_agent_backends(dir: String) -> Result<Vec<AgentBackend>, String> {
+    Ok(load_backends(&dir)?
+        .into_iter()
+        .filter(BackendSpec::supported)
+        .map(|b| AgentBackend {
+            name: b.name,
+            model: b.model,
+        })
+        .collect())
+}
+
+fn load_backend(dir: &str, name: &str) -> Result<BackendSpec, String> {
+    let backend = load_backends(dir)?
         .into_iter()
         .find(|b| b.name == name)
-        .ok_or_else(|| format!("no backend named {name:?} in backends.json"))
+        .ok_or_else(|| format!("no backend named {name:?} in backends.json"))?;
+    if !backend.supported() {
+        return Err(format!("backend {name:?} uses unsupported protocol {:?}; desktop runs require an OpenAI-compatible chat-completions backend", backend.kind));
+    }
+    Ok(backend)
 }
 
 /// Read a `KEY=value` from `<dir>/.env.local` (the harness's secret file). Used
@@ -144,12 +177,14 @@ struct ChatMsg {
     content: Option<String>,
 }
 
-/// Run an agent node by calling the `fanar` backend's chat-completions endpoint
-/// with `prompt`. Returns the assistant's text. `dir` locates the backend config
-/// and secret. This is the only place flowstate talks to Fanar at run time.
+/// Run against the selected chat-completions backend; older callers default to Fanar.
 #[tauri::command]
-pub async fn run_agent(dir: String, prompt: String) -> Result<String, String> {
-    let backend = load_backend(&dir, "fanar")?;
+pub async fn run_agent(
+    dir: String,
+    prompt: String,
+    backend: Option<String>,
+) -> Result<String, String> {
+    let backend = load_backend(&dir, backend.as_deref().unwrap_or("fanar"))?;
     let key = resolve_key(&dir, &backend)?;
     let url = format!(
         "{}/chat/completions",
@@ -161,33 +196,142 @@ pub async fn run_agent(dir: String, prompt: String) -> Result<String, String> {
         "max_tokens": 1024,
         "temperature": 0,
     });
-    let resp = reqwest::Client::new()
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
         .post(&url)
         .bearer_auth(key)
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("Fanar request failed: {e}"))?;
+        .map_err(|e| format!("backend {:?} request failed: {e}", backend.name))?;
     if !resp.status().is_success() {
         let code = resp.status();
-        let detail = resp.text().await.unwrap_or_default();
-        return Err(format!("Fanar returned {code}: {detail}"));
+        return Err(format!("backend {:?} returned {code}", backend.name));
     }
     let parsed: ChatResp = resp
         .json()
         .await
-        .map_err(|e| format!("decoding Fanar response: {e}"))?;
+        .map_err(|e| format!("decoding backend {:?} response: {e}", backend.name))?;
     parsed
         .choices
         .into_iter()
         .next()
         .and_then(|c| c.message.content)
-        .ok_or_else(|| "Fanar response had no content".to_string())
+        .ok_or_else(|| format!("backend {:?} response had no content", backend.name))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct BackendFixture(std::path::PathBuf);
+
+    impl BackendFixture {
+        fn new(backends: serde_json::Value) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "flowstate-backends-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(dir.join(".maestro")).unwrap();
+            std::fs::write(dir.join(".maestro/backends.json"), backends.to_string()).unwrap();
+            Self(dir)
+        }
+
+        fn dir(&self) -> String {
+            self.0.display().to_string()
+        }
+    }
+
+    impl Drop for BackendFixture {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn backend_catalog_filters_protocols_and_never_returns_secrets() {
+        let fixture = BackendFixture::new(serde_json::json!([
+            {"name":"fanar", "kind":"openai-prompted", "model":"one", "base_url":"https://example.com", "api_key":"secret"},
+            {"name":"other", "model":"two", "base_url":"https://example.com", "api_key_env":"PRIVATE_KEY"},
+            {"name":"claude", "kind":"anthropic", "model":"three", "base_url":"https://example.com"}
+        ]));
+        let listed = serde_json::to_value(list_agent_backends(fixture.dir()).unwrap()).unwrap();
+        assert_eq!(
+            listed,
+            serde_json::json!([
+                {"name":"fanar", "model":"one"}, {"name":"other", "model":"two"}
+            ])
+        );
+        assert!(load_backend(&fixture.dir(), "other").is_ok());
+        assert!(load_backend(&fixture.dir(), "missing")
+            .err()
+            .unwrap()
+            .contains("no backend named"));
+        assert!(load_backend(&fixture.dir(), "claude")
+            .err()
+            .unwrap()
+            .contains("unsupported protocol"));
+    }
+
+    #[test]
+    fn selected_backend_receives_its_model_prompt_and_key() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let fixture = BackendFixture::new(serde_json::json!([
+            {"name":"selected", "model":"selected-model", "base_url":url, "api_key":"test-key"}
+        ]));
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            loop {
+                let mut buf = [0; 4096];
+                let n = socket.read(&mut buf).unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buf[..n]);
+                if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&request[..end]).to_lowercase();
+                    let size: usize = headers
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    if request.len() >= end + 4 + size {
+                        break;
+                    }
+                }
+            }
+            let body = r#"{"choices":[{"message":{"content":"selected reply"}}]}"#;
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        let reply = tauri::async_runtime::block_on(run_agent(
+            fixture.dir(),
+            "test prompt".into(),
+            Some("selected".into()),
+        ))
+        .unwrap();
+        assert_eq!(reply, "selected reply");
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /v1/chat/completions "));
+        assert!(request
+            .to_lowercase()
+            .contains("authorization: bearer test-key"));
+        let body: serde_json::Value =
+            serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["model"], "selected-model");
+        assert_eq!(body["messages"][0]["content"], "test prompt");
+    }
 
     #[test]
     fn run_shell_is_disabled_by_default() {
@@ -195,6 +339,9 @@ mod tests {
         // command string may reach the shell.
         std::env::remove_var("FLOWSTATE_ENABLE_SHELL");
         let err = run_shell(".".into(), "echo pwned".into()).unwrap_err();
-        assert!(err.contains("FLOWSTATE_ENABLE_SHELL"), "unexpected error: {err}");
+        assert!(
+            err.contains("FLOWSTATE_ENABLE_SHELL"),
+            "unexpected error: {err}"
+        );
     }
 }

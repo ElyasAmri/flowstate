@@ -77,6 +77,9 @@ export class FlowEditor {
   channels = $state<ChannelRegistry>({});
   /** Last-known persistence status (drives the header save indicator). */
   saveState = $state<SaveState>("idle");
+  saveError = $state<string | null>(null);
+  loadError = $state<string | null>(null);
+  private saveQueue: Promise<boolean> = Promise.resolve(true);
   /** Reactive history flags driving the undo/redo affordances. */
   canUndo = $state(false);
   canRedo = $state(false);
@@ -101,6 +104,9 @@ export class FlowEditor {
    * into a single undo step -- see FlowHistory.
    */
   private commit(coalesceKey?: string): void {
+    if (this.saveState !== "saving" && this.saveState !== "error") {
+      this.saveState = this.isDirty() ? "idle" : "saved";
+    }
     this.history.commit($state.snapshot(this.flow), coalesceKey);
     this.canUndo = this.history.canUndo;
     this.canRedo = this.history.canRedo;
@@ -109,6 +115,9 @@ export class FlowEditor {
   /** Replace the flow from a restored snapshot and revalidate selection. */
   private restore(snapshot: FlowDefinition): void {
     this.flow = snapshot;
+    if (this.saveState !== "saving" && this.saveState !== "error") {
+      this.saveState = this.isDirty() ? "idle" : "saved";
+    }
     // The inspector must never point at a node that no longer exists.
     if (
       this.selectedNodeId !== null &&
@@ -331,17 +340,28 @@ export class FlowEditor {
    * (`<project_dir>/.flowstate/flows/<name>.json`). No-op outside Tauri or when
    * the flow is unchanged since the last successful save.
    */
-  async save(): Promise<void> {
-    // Skip redundant writes (and the "Saving…" flicker) when nothing changed.
-    if (!this.isDirty()) return;
+  save(): Promise<boolean> {
+    const pending = this.saveQueue.then(() => this.persist());
+    this.saveQueue = pending;
+    return pending;
+  }
+
+  private async persist(): Promise<boolean> {
+    if (this.loadError) return false;
+    if (!this.isDirty()) {
+      this.saveState = "saved";
+      this.saveError = null;
+      return true;
+    }
     this.saveState = "saving";
+    this.saveError = null;
     try {
       const dir = await tryInvoke<string>("project_dir");
       if (dir === null) {
         // Not running under Tauri (dev/build): nothing to persist against.
         // Leave `lastSaved` untouched so we don't mark a never-written flow clean.
         this.saveState = "idle";
-        return;
+        return true;
       }
       const flow = this.serialize();
       await tryInvoke<void>("write_flow", {
@@ -350,9 +370,12 @@ export class FlowEditor {
         flow,
       });
       this.lastSaved = JSON.stringify(flow);
-      this.saveState = "saved";
-    } catch {
+      this.saveState = this.isDirty() ? "idle" : "saved";
+      return true;
+    } catch (e) {
       this.saveState = "error";
+      this.saveError = String(e);
+      return false;
     }
   }
 
@@ -361,9 +384,10 @@ export class FlowEditor {
    * Returns false (and leaves state untouched) outside Tauri or on error.
    */
   async load(name: string): Promise<boolean> {
-    const dir = await tryInvoke<string>("project_dir");
-    if (dir === null) return false;
+    this.loadError = null;
     try {
+      const dir = await tryInvoke<string>("project_dir");
+      if (dir === null) return false;
       const loaded = await tryInvoke<FlowDefinition>("read_flow", {
         dir,
         name,
@@ -380,8 +404,10 @@ export class FlowEditor {
       // for an actual edit before writing again.
       this.lastSaved = JSON.stringify(this.serialize());
       this.saveState = "saved";
+      this.saveError = null;
       return true;
-    } catch {
+    } catch (e) {
+      this.loadError = String(e);
       return false;
     }
   }

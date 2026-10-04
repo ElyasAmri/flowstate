@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import type { ChannelRegistry, FlowDefinition } from "../types";
   import { entryPayloadFields } from "../types";
   import { tryInvoke } from "../tauri";
@@ -50,6 +51,29 @@
 
   let run = $state<FlowRun | null>(null);
   let starting = $state(false);
+  const runBusy = $derived(starting || run?.status === "running" || run?.status === "awaiting" || run?.status === "waiting");
+  let startError = $state<string | null>(null);
+  let backends = $state<{ name: string; model: string }[]>([]);
+  let backend = $state("fanar");
+  let backendError = $state<string | null>(null);
+  let loadingBackends = $state(true);
+
+  async function loadBackends() {
+    loadingBackends = true;
+    backendError = null;
+    try {
+      const dir = await tryInvoke<string>("project_dir");
+      if (dir === null) return;
+      backends = await tryInvoke<typeof backends>("list_agent_backends", { dir }) ?? [];
+      if (!backends.some((b) => b.name === backend)) backend = backends[0]?.name ?? "";
+      if (!backends.length) backendError = "No OpenAI-compatible agent backends in .maestro/backends.json.";
+    } catch (e) {
+      backendError = String(e);
+    } finally {
+      loadingBackends = false;
+    }
+  }
+  onMount(() => { void loadBackends(); });
 
   // Report the run's current/edge ids to the parent so FlowCanvas can highlight
   // them on the diagram.
@@ -69,7 +93,7 @@
   /** Wire the runner's side effects to the Tauri backend. Off-Tauri there is
    *  no backend: demo mode substitutes canned replies (so the worked example
    *  runs in a plain browser); otherwise the step fails honestly. */
-  async function executors(): Promise<Executors> {
+  async function executors(selectedBackend: string): Promise<Executors> {
     const dir = await tryInvoke<string>("project_dir");
     if (dir === null) {
       if (!demoMode) {
@@ -104,7 +128,12 @@
           exit: -1,
           text: "shell unavailable",
         },
-      runAgent: async (prompt) => (await tryInvoke<string>("run_agent", { dir, prompt })) ?? "",
+      runAgent: async (prompt) => {
+        if (!selectedBackend) throw new Error("Select an agent backend before running agent steps.");
+        const text = await tryInvoke<string>("run_agent", { dir, prompt, backend: selectedBackend });
+        if (text === null) throw new Error("Agent backend unavailable");
+        return text;
+      },
     };
   }
 
@@ -142,16 +171,20 @@
   }
 
   async function submit() {
-    if (!entryNode) return;
+    if (!entryNode || runBusy) return;
     starting = true;
+    startError = null;
+    completed = false;
     try {
       const r = new FlowRun(
         structuredClone(flow),
-        await executors(),
+        await executors(backend),
         await runContext(),
       );
       run = r;
       await r.start(entryNode.id, payload());
+    } catch (e) {
+      startError = String(e);
     } finally {
       starting = false;
     }
@@ -288,11 +321,29 @@
               This channel declares no inbound fields; submitting sends an empty payload.
             </p>
           {/if}
+          {#if backends.length}
+            <label class="block space-y-1 text-sm">
+              <span class="text-xs text-zinc-500">Agent backend for this desktop run</span>
+              <select class="w-full rounded-md border border-black/10 bg-transparent px-2 py-1 dark:border-white/10" data-testid="run-backend" bind:value={backend} disabled={runBusy}>
+                {#each backends as b (b.name)}
+                  <option value={b.name}>{b.name} &middot; {b.model}</option>
+                {/each}
+              </select>
+              <span class="block text-[11px] text-zinc-500">Applies to all agent steps, including nested flows. Does not change deployed flows.</span>
+            </label>
+          {/if}
+          {#if backendError}
+            <p role="alert" class="text-xs text-rose-500">{backendError}</p>
+            <button type="button" class="text-xs underline" disabled={loadingBackends || runBusy} onclick={loadBackends}>Reload backends</button>
+          {/if}
+          {#if startError}
+            <p role="alert" class="text-xs text-rose-500" data-testid="run-start-error">Could not start run: {startError}</p>
+          {/if}
           <button
             type="button"
             class="rounded bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
             data-testid="run-start"
-            disabled={starting || !entryNode || !channel}
+            disabled={loadingBackends || runBusy || !entryNode || !channel}
             onclick={submit}>{run ? "Submit again" : "Submit ▸"}</button
           >
         </section>

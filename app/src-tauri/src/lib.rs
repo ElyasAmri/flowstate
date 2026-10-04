@@ -41,6 +41,7 @@ pub fn run() {
             channels::write_channel,
             channels::delete_channel,
             run::run_shell,
+            run::list_agent_backends,
             run::run_agent
         ])
         .run(tauri::generate_context!())

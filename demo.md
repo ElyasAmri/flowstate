@@ -134,16 +134,17 @@ browser for development.
 
 ## 3. Fanar integration (online and self-hosted)
 
-Fanar is the only model Flowstate talks to, and it does so in exactly one
-place: the `run_agent` Tauri command
-(`app/src-tauri/src/commands/run.rs`). Every agent node, in the live runner and
-(via the harness) in the compiled flow, routes through it.
+The desktop runner calls the selected OpenAI-compatible backend through
+`run_agent` (`app/src-tauri/src/commands/run.rs`). Choose a backend in the
+submission panel; it applies to all agent steps in that run, including nested
+flows. This choice does not change deployed flows or Maestro exports.
 
 ### 3.1 The contract: OpenAI-compatible chat-completions
 
 `run_agent` does the following, deterministically:
 
-1. Load the backend named `"fanar"` from `<project>/.maestro/backends.json`.
+1. Load the selected backend from `<project>/.maestro/backends.json` (`fanar`
+   remains the default for callers that omit the backend).
 2. Resolve its API key (inline -> environment variable -> `.env.local`).
 3. `POST {base_url}/chat/completions` with bearer auth and this body:
    ```json
@@ -154,7 +155,7 @@ place: the `run_agent` Tauri command
      "temperature": 0
    }
    ```
-4. Return `choices[0].message.content`.
+4. Return `choices[0].message.content`. Requests time out after 60 seconds.
 
 `temperature: 0` keeps the agent step as reproducible as an LLM allows: the
 deterministic-by-design principle extends to the one non-deterministic node.
@@ -166,12 +167,14 @@ no code changes, no rebuild.
 
 ### 3.2 Configuration: `.maestro/backends.json`
 
-A JSON array of backend specs; Flowstate uses the entry named `fanar`. Only the
-fields below are read:
+A JSON array of backend specs. The desktop picker lists entries whose `kind`
+is `openai` (the default when omitted) or `openai-prompted`. Other protocols,
+including Anthropic, are not supported by this desktop runner.
 
 | Field         | Meaning                                                        |
 | ------------- | ------------------------------------------------------------- |
-| `name`        | backend id; must be `"fanar"` for the agent runner            |
+| `name`        | backend id shown in the desktop run picker                    |
+| `kind`        | `openai` or `openai-prompted`; defaults to `openai`             |
 | `base_url`    | the chat-completions root (`/chat/completions` is appended)   |
 | `model`       | the model id sent in the request                              |
 | `api_key`     | inline key (optional)                                         |
@@ -306,19 +309,21 @@ cargo build --manifest-path app/src-tauri/Cargo.toml   # native shell
    `prompt` (use `{{var}}` to interpolate flow variables) and `agentRef`. For
    **edges**, set the **guard** that branches the flow.
 4. Bind channel nodes to channels from the registry; mark the door (inbound) and
-   the ending channels (with an outcome). Edits autosave.
+   the ending channels (with an outcome). Edits autosave; Ctrl/Cmd+S saves immediately.
+   Save failures show the cause and a Retry action. A failed load blocks editing
+   instead of overwriting the existing file with a blank flow.
 
 ### 4.4 Run a flow (in-app)
 
-1. Submit a payload to an **entry channel node** (the door); this triggers the
-   run; there is no global Run button.
+1. Open an **entry channel node** (the door), choose the agent backend, and submit
+   a payload. There is no global Run button.
 2. Watch the canvas animate node by node. At a **human gate** the run pauses and
    shows the **Escalated** inbox; approve or reject to resume.
 3. See the **Outcome**, the citizen-facing message, and the numbered **Trace**.
 
-Agent nodes call Fanar through `run_agent` using your `.maestro/backends.json`.
-(Outside Tauri the agent step is stubbed so the demo flow still runs in a
-browser.)
+Agent nodes use the selected backend from `.maestro/backends.json`; the picker
+receives names and model IDs only, never credentials. Outside Tauri, agent calls
+are stubbed only in demo mode; otherwise they report that a desktop backend is required.
 
 **Shell action nodes are disabled by default** — they execute arbitrary
 command strings with the app's privileges, so the build refuses them unless

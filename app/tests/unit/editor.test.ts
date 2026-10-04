@@ -67,10 +67,22 @@ describe("FlowEditor persistence", () => {
 
     editor.updateNode("n-start", { label: "Changed" });
     expect(editor.isDirty()).toBe(true);
+    expect(editor.saveState).toBe("idle");
 
     await editor.save();
     const writes = tryInvoke.mock.calls.filter((c) => c[0] === "write_flow");
     expect(writes.length).toBe(2);
+  });
+
+  it("restores the saved indicator when undo returns to the disk version", async () => {
+    underTauri();
+    const editor = makeEditor();
+    await editor.save();
+    editor.updateNode("n-start", { label: "Changed" });
+    expect(editor.saveState).toBe("idle");
+    editor.undo();
+    expect(editor.isDirty()).toBe(false);
+    expect(editor.saveState).toBe("saved");
   });
 
   it("save() is a no-op (idle) outside Tauri and never marks the flow clean", async () => {
@@ -120,6 +132,63 @@ describe("FlowEditor persistence", () => {
     expect(editor.saveState).toBe("saved");
     // Freshly loaded == on disk: not dirty, so autosave waits for a real edit.
     expect(editor.isDirty()).toBe(false);
+  });
+  it("serializes overlapping saves and persists the latest edit last", async () => {
+    const releases: (() => void)[] = [];
+    const labels: string[] = [];
+    tryInvoke.mockImplementation(async (command, args) => {
+      if (command === "project_dir") return "/proj";
+      if (command === "write_flow") {
+        labels.push(args.flow.nodes[0].label);
+        await new Promise<void>((resolve) => releases.push(resolve));
+      }
+    });
+    const editor = makeEditor();
+    const first = editor.save();
+    await vi.waitFor(() => expect(releases).toHaveLength(1));
+    editor.updateNode("n-start", { label: "Newest edit" });
+    const second = editor.save();
+    expect(labels).toHaveLength(1);
+    releases[0]();
+    await first;
+    await vi.waitFor(() => expect(releases).toHaveLength(2));
+    releases[1]();
+    expect(await second).toBe(true);
+    expect(labels[1]).toBe("Newest edit");
+    expect(editor.isDirty()).toBe(false);
+  });
+
+  it("reports save errors and allows a successful retry", async () => {
+    tryInvoke.mockRejectedValue(new Error("disk full"));
+    const editor = makeEditor();
+    expect(await editor.save()).toBe(false);
+    expect(editor.saveError).toContain("disk full");
+    underTauri();
+    expect(await editor.save()).toBe(true);
+    expect(editor.saveError).toBeNull();
+    expect(editor.isDirty()).toBe(false);
+  });
+
+  it("never saves a seed over a flow that failed to load", async () => {
+    tryInvoke.mockImplementation(async (command) => {
+      if (command === "project_dir") return "/proj";
+      if (command === "read_flow") throw new Error("invalid JSON");
+    });
+    const editor = makeEditor();
+    expect(await editor.load("demo")).toBe(false);
+    expect(editor.loadError).toContain("invalid JSON");
+    expect(await editor.save()).toBe(false);
+    expect(tryInvoke.mock.calls.some(([command]) => command === "write_flow")).toBe(false);
+    tryInvoke.mockImplementation(async (command) => command === "project_dir" ? "/proj" : blankFlow("demo"));
+    expect(await editor.load("demo")).toBe(true);
+    expect(editor.loadError).toBeNull();
+  });
+
+  it("surfaces project lookup failures during load", async () => {
+    tryInvoke.mockRejectedValue(new Error("project unavailable"));
+    const editor = makeEditor();
+    expect(await editor.load("demo")).toBe(false);
+    expect(editor.loadError).toContain("project unavailable");
   });
 });
 
