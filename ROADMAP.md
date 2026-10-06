@@ -41,8 +41,8 @@ Goal: a repo a stranger can build, with the demo scaffolding out of the way.
 - Split demo assets from product code: `presentation/`, `video/`, `crc/`,
   `demo/` move to a separate repo or clearly-marked archive dir. `eval/` stays
   (it's real validation) but is marked non-product.
-- Remove the `maestro-tauri-connect` path dependency (vendor it, publish it, or
-  drop the bridge entirely — it's demo remote-control, not product).
+- The debug-only `maestro-tauri-connect` bridge and minimal host subset are
+  vendored locally; no sibling Maestro checkout is required.
 - Kill or gate `run_shell`: no arbitrary shell from flow definitions. Interim:
   an explicit allowlist + no shell-string templating of run variables
   (pass args as argv, not interpolated strings).

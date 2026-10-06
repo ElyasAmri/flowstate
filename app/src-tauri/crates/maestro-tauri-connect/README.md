@@ -1,86 +1,56 @@
 # maestro-tauri-connect
 
-Embed in a [Tauri](https://tauri.app) app so a running [maestro](https://github.com/ElyasAmri/maestro)
-can drive it -- windows, DOM, and Rust backend -- through maestro's `desktop`
-tool.
+Vendored debug-only developer control for Flowstate through Maestro's `tauri`
+tool. Release builds do not attach the bridge; no sibling Maestro checkout is
+needed to build.
 
-## Vendored source
+## Source provenance
 
-Based on `crates/tauri-connect` at Maestro commit
-`fee00e6bee16d8bfc2c3a2811a0d2f97e14621ff` (crate version `0.1.0`).
-Local patches share project resolution with Flowstate (`FLOWSTATE_PROJECT_DIR`,
-then `MAESTRO_PROJECT_DIR`, then cwd), leave server-owned discovery files intact
-on connection failures, abort the writer on rejection, test home precedence,
-and use tokio-tungstenite 0.30.
-Preserve these patches when refreshing from upstream.
+Source: [ElyasAmri/maestro](https://github.com/ElyasAmri/maestro), revision
+`443739e1e028bd0c22d978d1d0b17ccce74c9cf5` (crate version `0.1.0`).
+The connector's `src/{lib.rs,discovery.rs,actions.rs,bridge.js}` is copied verbatim
+from `crates/tauri-connect`. The sibling `../host` vendors only
+`crates/host/src/{process.rs,shell.rs,tauri.rs}`, also verbatim, with a minimal
+`src/lib.rs` and an explicit standalone manifest. Other host modules are omitted.
 
-## How it works
+Dependency difference: Flowstate retains `tokio-tungstenite = "0.30.0"` instead
+of upstream's `"0.29"`. The connector uses the local `../host` path; host
+workspace dependencies are replaced with explicit versions and required features.
+Editor project overrides live in Flowstate's `src/commands/flows.rs`, not in
+connector discovery.
 
-The app is the WebSocket **client**. On startup the connector:
+## Launch and ownership
 
-1. Discovers a running maestro from `~/.config/maestro/servers/<port>.json`
-   (overridden by `MAESTRO_HOME`, then `XDG_CONFIG_HOME/maestro`), or from the
-   `MAESTRO_SERVER_PORT` + `MAESTRO_TOKEN` environment pair.
-2. Dials that server's `/ext` route and registers as kind `"desktop"` -- exactly
-   how the Chrome extension attaches.
-3. Answers the request frames maestro's `desktop` tool sends.
+Install `maestro ext --install tauri` and enable `utilities.tauri.enabled` in
+`.maestro/config.json`. Launch both Maestro
+and the debug app within the same Git repository's main worktree; subdirectories
+count. The connector freezes its cwd at attachment. `FLOWSTATE_PROJECT_DIR` and
+`MAESTRO_PROJECT_DIR` affect only the editor, not connector identity.
 
-Nothing happens until maestro issues a request, and when no maestro is running
-the connector retries quietly in the background. There is no server hosted in
-the app, so `attach` is always safe to call.
+The app advertises availability without connecting. The first `tauri` tool call
+claims it and opens the owner's `/ext` bridge, registering as `tauri` with a
+claim nonce. Other Maestro processes report `in-use` until the owner stops.
+Ownership survives session changes, socket disconnects, and app restarts; a
+failed initial connection releases the provisional claim. Either process can
+start first.
 
-## Usage
+Linked worktrees, non-Git directories, and other repositories are unsupported.
+There is no fallback server or port/token environment override. Rendezvous
+records and the ownership lock live under the Git common directory's
+`maestro-tauri/`; do not delete the lock while Maestro is running. Both processes
+need access to that directory and the same local network namespace.
 
-Add the dependency (path, git, or a published version):
+## Integration and actions
 
-```toml
-[dependencies]
-maestro-tauri-connect = { path = "crates/maestro-tauri-connect" }
-```
+Call `maestro_tauri_connect::attach(app.handle().clone())` once during Tauri
+setup. It is generic over the Tauri runtime.
 
-Call `attach` once in your Tauri `setup`:
+- Backend: `list_windows`, `emit`, and `window` operations.
+- Webview: `read`, `find`, `click`, `type`, `eval`, and `invoke`.
+- `batch` runs sub-actions in order and returns each result or error.
 
-```rust
-tauri::Builder::default()
-    .setup(|app| {
-        maestro_tauri_connect::attach(app.handle().clone());
-        Ok(())
-    })
-    // ...
-```
-
-That is the whole integration. `attach` is generic over the Tauri `Runtime`.
-Flowstate uses the exported `project_dir` resolver for the editor and discovery.
-
-## Actions
-
-maestro's `desktop` tool exposes these verbs; the connector handles them in two
-tiers.
-
-**Backend tier** (the app's Rust process, via `AppHandle`):
-
-- `list_windows` -- label, title, url, focused, visible, size of each webview window
-- `emit` -- emit a Tauri event with a payload to the app
-- `window` -- `focus`/`show`/`hide`/`close`/`minimize`/`maximize`/`unmaximize`/`set_size`/`set_position`
-
-**Webview tier** (JS eval'd into the target window, result returned via a Tauri event):
-
-- `read` -- innerText of a selector, or the body
-- `find` -- elements matching a CSS selector and/or text
-- `click`, `type` -- interact with elements
-- `eval` -- evaluate a JavaScript expression and return its value
-- `invoke` -- call a Tauri command in the app backend and return its result
-
-Every action targets the window named by `label` (defaults to `"main"`).
-
-## Requirements
-
-- Install the desktop utility with `maestro ext --install desktop` and enable
-  `utilities.desktop.enabled` in the project's `.maestro/config.json`.
-- The app's capabilities must allow the frontend to emit events
-  (`core:event:default`, included in `core:default`). The webview tier reports
-  results by emitting `maestro://desktop-result`.
-- A strict Content-Security-Policy that forbids `eval` will block the `eval`
-  action (other actions are unaffected).
-- The connector uses the stable `window.__TAURI_INTERNALS__`, so
-  `withGlobalTauri` does **not** need to be enabled.
+Actions target `label`, defaulting to `main`. Webview results use
+`maestro://tauri-result`. Capabilities must allow frontend event emission
+(`core:event:default`, included in `core:default`). A CSP forbidding eval blocks
+the `eval` action. `withGlobalTauri` is not needed; the bridge uses
+`window.__TAURI_INTERNALS__`.

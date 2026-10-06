@@ -1,7 +1,7 @@
 //! Action dispatch: turn a request `payload` from maestro into work against the
 //! Tauri app and produce a JSON result (or an error string).
 //!
-//! Two tiers, matching the harness `desktop` tool:
+//! Two tiers, matching the harness `tauri` tool:
 //!   - backend: handled in-process via the AppHandle (list_windows, emit, window).
 //!   - webview: JS is eval'd into the target window (read, find, click, type,
 //!     eval, invoke); the result returns asynchronously via a Tauri event, so
@@ -15,13 +15,13 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Runtime};
 use tokio::sync::oneshot;
 
-/// How long a webview action waits for its `maestro://desktop-result` event
+/// How long a webview action waits for its `maestro://tauri-result` event
 /// before giving up. Kept under the harness-side 30s request timeout so the tool
 /// surfaces our message rather than a generic bridge timeout.
 const WEBVIEW_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// The Tauri event the injected bridge emits its result on.
-pub const RESULT_EVENT: &str = "maestro://desktop-result";
+pub const RESULT_EVENT: &str = "maestro://tauri-result";
 
 /// One-shot sender that delivers a webview action's outcome back to the task
 /// awaiting it.
@@ -221,7 +221,7 @@ pub async fn webview_action<R: Runtime>(
 
     match tokio::time::timeout(WEBVIEW_TIMEOUT, rx).await {
         Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err("desktop result channel closed".to_string()),
+        Ok(Err(_)) => Err("tauri result channel closed".to_string()),
         Err(_) => {
             let _ = pending.take(req_id);
             Err("window did not respond in time".to_string())
@@ -244,7 +244,7 @@ fn build_js(req_id: &str, payload: &Value) -> String {
     let pl = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
     let mut s = String::with_capacity(BRIDGE_JS.len() + req.len() + pl.len() + 16);
     s.push('(');
-    s.push_str(BRIDGE_JS);
+    s.push_str(BRIDGE_JS.trim().trim_end_matches(';'));
     s.push_str(")(");
     s.push_str(&req);
     s.push_str(", ");
@@ -311,6 +311,8 @@ mod tests {
         // serde_json escapes the embedded quote so the script stays valid.
         assert!(js.contains("a\\\"b"));
         assert!(js.contains("window.__TAURI_INTERNALS__"));
+        assert!(js.contains("\n})(\"r-1\""));
+        assert!(js.contains(RESULT_EVENT));
     }
 
     #[test]

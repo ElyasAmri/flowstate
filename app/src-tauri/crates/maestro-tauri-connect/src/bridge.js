@@ -1,4 +1,4 @@
-// Injected into a target webview by the maestro desktop connector for every
+// Injected into a target webview by the maestro tauri connector for every
 // DOM/webview action. This file is an async arrow function expression; the
 // connector appends the call arguments, e.g.
 //
@@ -10,7 +10,7 @@
 // second eval and silently break every action after the first.)
 //
 // The body runs the action and posts the result back as a Tauri event
-// (maestro://desktop-result), which the connector's Rust listener correlates by
+// (maestro://tauri-result), which the connector's Rust listener correlates by
 // req_id. We use window.__TAURI_INTERNALS__ directly so the host app does not
 // need withGlobalTauri enabled. Values returned must be JSON-serializable; the
 // connector treats a missing reply (timeout) as a failure.
@@ -18,7 +18,7 @@ async (reqId, P) => {
   const reply = (ok, value) => {
     try {
       window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
-        event: "maestro://desktop-result",
+        event: "maestro://tauri-result",
         payload: { req_id: reqId, ok: ok, value: value },
       });
     } catch (e) {
@@ -29,9 +29,7 @@ async (reqId, P) => {
     let result;
     switch (P.action) {
       case "read": {
-        const el = P.selector
-          ? document.querySelector(P.selector)
-          : document.body;
+        const el = P.selector ? document.querySelector(P.selector) : document.body;
         result = {
           text: el ? el.innerText || el.textContent || "" : "",
           matched: !!el,
@@ -55,11 +53,8 @@ async (reqId, P) => {
             let part = node.tagName.toLowerCase();
             const parent = node.parentElement;
             if (parent) {
-              const sibs = Array.from(parent.children).filter(
-                (c) => c.tagName === node.tagName,
-              );
-              if (sibs.length > 1)
-                part += ":nth-of-type(" + (sibs.indexOf(node) + 1) + ")";
+              const sibs = Array.from(parent.children).filter((c) => c.tagName === node.tagName);
+              if (sibs.length > 1) part += ":nth-of-type(" + (sibs.indexOf(node) + 1) + ")";
             }
             parts.unshift(part);
             if (node.id) {
@@ -73,8 +68,7 @@ async (reqId, P) => {
         const matches = [];
         for (const el of base) {
           if (matches.length >= limit) break;
-          const t =
-            el instanceof HTMLElement ? el.innerText : el.textContent || "";
+          const t = el instanceof HTMLElement ? el.innerText : el.textContent || "";
           if (needle !== null && !t.toLowerCase().includes(needle)) continue;
           const r = el.getBoundingClientRect();
           matches.push({
@@ -91,10 +85,7 @@ async (reqId, P) => {
         const el = document.querySelector(P.selector);
         if (!el) throw new Error("no element matches selector: " + P.selector);
         if (el instanceof HTMLElement) el.click();
-        else
-          el.dispatchEvent(
-            new MouseEvent("click", { bubbles: true, cancelable: true }),
-          );
+        else el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
         result = { clicked: true, selector: P.selector };
         break;
       }
@@ -103,10 +94,7 @@ async (reqId, P) => {
         if (!el) throw new Error("no element matches selector: " + P.selector);
         if (el instanceof HTMLElement) el.focus();
         const text = typeof P.text === "string" ? P.text : "";
-        if (
-          el instanceof HTMLInputElement ||
-          el instanceof HTMLTextAreaElement
-        ) {
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
           el.value = text;
           el.dispatchEvent(new Event("input", { bubbles: true }));
           el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -118,8 +106,7 @@ async (reqId, P) => {
         }
         if (P.submit) {
           const form = el.form || (el.closest && el.closest("form"));
-          if (form && typeof form.requestSubmit === "function")
-            form.requestSubmit();
+          if (form && typeof form.requestSubmit === "function") form.requestSubmit();
           else if (form) form.submit();
         }
         result = { typed: true, selector: P.selector };
@@ -130,10 +117,7 @@ async (reqId, P) => {
         break;
       }
       case "invoke": {
-        result = await window.__TAURI_INTERNALS__.invoke(
-          P.command,
-          P.args || {},
-        );
+        result = await window.__TAURI_INTERNALS__.invoke(P.command, P.args || {});
         break;
       }
       default:
@@ -143,4 +127,4 @@ async (reqId, P) => {
   } catch (e) {
     reply(false, String((e && e.message) || e));
   }
-}
+};

@@ -19,11 +19,9 @@ pub fn run() {
         )
         .plugin(tauri_plugin_opener::init())
         .setup(|_app| {
-            // Dev builds only: let a running maestro drive this app through its
-            // `desktop` tool. The connector dials maestro's /ext bridge in the
-            // background and is a no-op until one is running. Compiled out of
-            // release builds: a remote-control surface is a dev convenience,
-            // never a product feature.
+            // Dev builds advertise in the launch main worktree. The first
+            // Maestro tauri call claims the app and opens the owner's bridge.
+            // Release builds omit this remote-control surface.
             #[cfg(debug_assertions)]
             maestro_tauri_connect::attach(_app.handle().clone());
             Ok(())

@@ -15,7 +15,7 @@ name = "flowstate_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [workspace]
-members = ["crates/maestro-tauri-connect"]
+members = ["crates/maestro-tauri-connect", "crates/host"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

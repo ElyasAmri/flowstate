@@ -102,12 +102,20 @@ pub struct FlowMeta {
 /// Resolve the project directory whose `.flowstate/flows/` the editor manages.
 ///
 /// `FLOWSTATE_PROJECT_DIR` overrides `MAESTRO_PROJECT_DIR`, then the process cwd.
-/// Shared with connector discovery so both select the same project.
+/// Editor overrides do not change the connector's launch identity.
 #[tauri::command]
 pub fn project_dir() -> Result<String, String> {
-    maestro_tauri_connect::project_dir()
+    project_override(|name| std::env::var(name).ok())
+        .map(Ok)
+        .unwrap_or_else(std::env::current_dir)
         .map(|p| p.display().to_string())
         .map_err(|e| e.to_string())
+}
+
+fn project_override(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    env("FLOWSTATE_PROJECT_DIR")
+        .or_else(|| env("MAESTRO_PROJECT_DIR"))
+        .map(PathBuf::from)
 }
 
 /// `<dir>/.flowstate/flows`.
@@ -572,6 +580,26 @@ mod tests {
         let tmp = TempDir::new("missing");
         let err = read_flow(tmp.dir(), "nope".into()).unwrap_err();
         assert!(err.contains("no flow named"), "got: {err}");
+    }
+
+    #[test]
+    fn project_override_prefers_flowstate_then_maestro() {
+        let resolve = |flowstate: Option<&str>, maestro: Option<&str>| {
+            project_override(|name| match name {
+                "FLOWSTATE_PROJECT_DIR" => flowstate.map(str::to_owned),
+                "MAESTRO_PROJECT_DIR" => maestro.map(str::to_owned),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            resolve(Some("flowstate"), Some("maestro")),
+            Some(PathBuf::from("flowstate"))
+        );
+        assert_eq!(
+            resolve(None, Some("maestro")),
+            Some(PathBuf::from("maestro"))
+        );
+        assert_eq!(resolve(None, None), None);
     }
 
     #[test]

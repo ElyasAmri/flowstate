@@ -18,7 +18,12 @@ the shell is the Rust crate in `app/src-tauri/`.
 The maestro `/ext` bridge (`app/src-tauri/crates/maestro-tauri-connect`, a
 vendored copy of the crate from the private maestro repo) is attached only in
 **debug** builds; release builds never expose the remote-control surface. No
-sibling checkout is needed to build.
+sibling checkout is needed to build. See the connector's
+[vendored source notes](app/src-tauri/crates/maestro-tauri-connect/README.md)
+for the pinned revision, minimal host subset, and dependency difference.
+For debug control, enable `utilities.tauri.enabled` and launch both processes
+in this repository's main Git worktree. The first Maestro `tauri` call claims
+the app; editor project-directory overrides do not change bridge identity.
 
 ## macOS (universal) — what we ship
 

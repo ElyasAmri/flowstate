@@ -1,5 +1,5 @@
 # Vendored from github.com/ElyasAmri/maestro, crates/tauri-connect
-# at fee00e6bee16d8bfc2c3a2811a0d2f97e14621ff. See README.md for local patches.
+# at 443739e1e028bd0c22d978d1d0b17ccce74c9cf5. See README.md for local differences.
 # Attached only in debug builds; no sibling checkout is required.
 [package]
 name = "maestro-tauri-connect"
@@ -8,14 +8,12 @@ edition = "2021"
 description = "Embed in a Tauri app to let a running maestro drive its windows, DOM, and backend over the /ext bridge"
 license = "MIT"
 
-# Standalone package: it depends on `tauri`, so it must stay out of the root
-# Cargo workspace (harness + apps/tui, which deliberately excludes everything
-# Tauri). The Tauri app composing it path-depends on this crate from its own
-# separate build, exactly like apps/desktop/src-tauri does.
+# Built in Flowstate's standalone Tauri app workspace.
 [lib]
 name = "maestro_tauri_connect"
 
 [dependencies]
+maestro-host = { path = "../host" }
 # The host app's Tauri runtime. `attach` takes an AppHandle<R> so it works with
 # any Runtime (Wry in practice). No default features needed -- we only touch the
 # core window/event/emit API.
@@ -30,9 +28,7 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 serde_json = "1"
 log = "0.4"
 
-# Deny warnings like the main workspace does (this crate is excluded from it,
-# so it can't inherit [workspace.lints]): a bare local build/clippy reproduces
-# CI's `-D warnings` gate instead of passing green on code CI will reject.
+# Use explicit lints rather than inheriting Maestro workspace settings.
 [lints.rust]
 warnings = "deny"
 

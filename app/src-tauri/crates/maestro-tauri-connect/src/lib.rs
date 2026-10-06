@@ -1,7 +1,7 @@
 //! Embed maestro control in a Tauri app.
 //!
 //! Call [`attach`] once in your Tauri `setup` and a running maestro can drive
-//! this app's windows, DOM, and Rust backend through its `desktop` tool:
+//! this app's windows, DOM, and Rust backend through its `tauri` tool:
 //!
 //! ```ignore
 //! tauri::Builder::default()
@@ -12,15 +12,10 @@
 //!     // ...
 //! ```
 //!
-//! Direction of the link: the app is the WebSocket *client*. It discovers a
-//! running maestro from `~/.config/maestro/servers/<port>.json`, dials that server's
-//! `/ext` route, and registers as kind `"desktop"`, exactly how the Chrome
-//! extension attaches. There is no server hosted in the app, and nothing happens
-//! until maestro issues a request frame. When no maestro is running the connector
-//! simply retries quietly in the background, so `attach` is always safe to call.
-//!
-//! Reusable across apps: `attach` is generic over the Tauri `Runtime`, reads no
-//! app-specific config, and depends only on `tauri` + a small WS client.
+//! Direction of the link: the app is the WebSocket client. It advertises only
+//! in its launch main Git worktree, then waits for a Maestro tool invocation
+//! to claim that worktree. It dials only that live process owner's `/ext` route.
+//! Linked worktrees and non-Git launch directories are unsupported.
 
 mod actions;
 mod discovery;
@@ -33,20 +28,22 @@ use tokio_tungstenite::tungstenite::Message;
 
 use actions::{backend_action, batch_action, webview_action, ActionTier, Pending, RESULT_EVENT};
 pub use discovery::project_dir;
-use discovery::{discover_all, Server};
+use maestro_host::tauri::{AppLaunch, Request as Server};
 
 /// Must equal the harness `MAP_PROTOCOL_VERSION`; the server rejects a mismatch.
 const PROTOCOL_VERSION: u32 = 1;
 
-/// Reconnect backoff bounds for the dial loop.
-const RECONNECT_BASE_MS: u64 = 1_000;
-const RECONNECT_CAP_MS: u64 = 10_000;
-
-/// Attach this Tauri app to a running maestro. Spawns a background task on the
-/// app's async runtime that keeps a connection to maestro's `/ext` bridge and
-/// answers its `desktop` tool requests. Returns immediately; safe to call once
-/// during `setup`, whether or not a maestro is currently running.
+/// Advertise this app in its frozen launch main worktree. The background task
+/// waits for a lazy claim, then maintains only that owner's `/ext` connection.
+/// Returns immediately; call once during `setup`.
 pub fn attach<R: Runtime>(app: AppHandle<R>) {
+    let launch = match project_dir().and_then(|cwd| AppLaunch::from_launch_dir(&cwd)) {
+        Ok(launch) => launch,
+        Err(error) => {
+            log::debug!("maestro-connect: {error}");
+            return;
+        }
+    };
     let pending = Pending::default();
 
     // The injected bridge JS reports webview-action results by emitting this
@@ -67,66 +64,64 @@ pub fn attach<R: Runtime>(app: AppHandle<R>) {
             let msg = v
                 .get("value")
                 .and_then(|x| x.as_str())
-                .unwrap_or("desktop action failed")
+                .unwrap_or("tauri action failed")
                 .to_string();
             listener_pending.resolve(id, Err(msg));
         }
     });
 
-    tauri::async_runtime::spawn(connect_loop(app, pending));
+    tauri::async_runtime::spawn(connect_loop(app, pending, launch));
 }
 
-/// Dial maestro forever. Each pass tries every advertised server in turn and
-/// stops at the first that accepts our registration; that session then runs
-/// until the socket closes. When no advertised server accepts us (none running
-/// yet, or only stale/foreign ones), back off with a capped exponential delay
-/// before re-discovering. A real session resets the backoff so a restarted
-/// engine is picked up promptly.
-async fn connect_loop<R: Runtime>(app: AppHandle<R>, pending: Pending) {
-    let mut backoff = RECONNECT_BASE_MS;
+/// Advertise availability but do not dial until a tool claims this worktree.
+async fn connect_loop<R: Runtime>(app: AppHandle<R>, pending: Pending, launch: AppLaunch) {
+    let _advertisement = match launch.advertise() {
+        Ok(advertisement) => advertisement,
+        Err(error) => {
+            log::debug!("maestro-connect: {error}");
+            return;
+        }
+    };
+    let Some(tree) = launch.worktree() else {
+        // Keep the diagnostic advertisement alive, but never dial an owner.
+        std::future::pending::<()>().await;
+        return;
+    };
     loop {
-        let mut attached = false;
-        for server in discover_all() {
-            match connect_once(&app, &pending, server).await {
-                // Registered, ran a session, then the socket closed: reconnect
-                // promptly rather than walking the rest of the candidate list.
-                Ok(true) => {
-                    attached = true;
-                    break;
+        if let Some(server) = tree.request() {
+            let nonce = server.nonce.clone();
+            // A failed provisional claim or dead owner also closes an existing
+            // socket, preventing old connections from outliving ownership.
+            let revoked = async {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    if !tree.request().is_some_and(|request| request.nonce == nonce) {
+                        break;
+                    }
                 }
-                // Connected but closed before registering: skip to the next
-                // candidate. Ambiguous (could be a live server's transient
-                // hiccup), so its lockfile is left alone.
-                Ok(false) => {}
-                // Discovery files belong to the server. A timeout or rejection
-                // does not prove the owner is dead; leave them for it to manage.
-                Err(e) => {
-                    log::debug!("maestro-connect: {e}");
+            };
+            tokio::select! {
+                result = connect_once(&app, &pending, server) => {
+                    if let Err(error) = result { log::debug!("maestro-connect: {error}"); }
                 }
+                _ = revoked => {}
             }
         }
-        if attached {
-            backoff = RECONNECT_BASE_MS;
-        } else {
-            backoff = (backoff * 2).min(RECONNECT_CAP_MS);
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
 }
 
 /// One connection attempt against a specific `server`: dial, register, then pump
 /// frames until the socket closes. Returns `Ok(true)` if we registered and ran
 /// a session, `Ok(false)` if the socket closed before registering, and `Err`
-/// with a reason if the dial failed or the server rejected us; the caller uses
-/// this to decide whether to try the next candidate.
+/// with a reason if the dial failed or the owner rejected registration.
 async fn connect_once<R: Runtime>(
     app: &AppHandle<R>,
     pending: &Pending,
     server: Server,
 ) -> Result<bool, String> {
     let url = format!("ws://127.0.0.1:{}/ext", server.port);
-    // Cap the dial so a stale lockfile whose port is now owned by an unrelated,
-    // non-responsive service cannot stall the whole candidate sweep.
+    // Bound a stalled owner's dial; retry only while its claim remains live.
     let connect = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         tokio_tungstenite::connect_async(&url),
@@ -141,19 +136,20 @@ async fn connect_once<R: Runtime>(
     // All outbound frames (register, pong, responses) funnel through one channel
     // so the read loop and spawned action tasks never touch the sink directly.
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
-    let writer = tauri::async_runtime::spawn(async move {
+    let writer = AbortWriter(tauri::async_runtime::spawn(async move {
         while let Some(frame) = out_rx.recv().await {
             if write.send(Message::Text(frame.into())).await.is_err() {
                 break;
             }
         }
-    });
+    }));
 
-    // First frame: register as kind "desktop" with the discovered token.
+    // Register with the owner's token and per-claim nonce.
     let register = json!({
         "t": "register",
-        "kind": "desktop",
+        "kind": "tauri",
         "token": server.token,
+        "claim": server.nonce,
         "protocol_version": PROTOCOL_VERSION,
     })
     .to_string();
@@ -178,7 +174,6 @@ async fn connect_once<R: Runtime>(
             }
             "error" => {
                 let m = v.get("message").and_then(|x| x.as_str()).unwrap_or("error");
-                writer.abort();
                 return Err(format!("registration rejected: {m}"));
             }
             "ping" => {
@@ -206,8 +201,15 @@ async fn connect_once<R: Runtime>(
         }
     }
 
-    writer.abort();
+    drop(writer);
     Ok(registered)
+}
+
+struct AbortWriter(tauri::async_runtime::JoinHandle<()>);
+impl Drop for AbortWriter {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// Route one request to the right tier and send its `response` frame. Backend
@@ -226,7 +228,7 @@ fn dispatch<R: Runtime>(
         .unwrap_or("")
         .to_string();
 
-    log::debug!("maestro-connect: handling desktop request {req_id} ({action})");
+    log::debug!("maestro-connect: handling tauri request {req_id} ({action})");
     match ActionTier::of(&action) {
         // A batch may mix webview and backend sub-actions, so it always runs on
         // the async path (the read loop keeps pumping while it is in flight).
