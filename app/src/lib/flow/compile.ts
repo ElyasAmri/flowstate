@@ -2,8 +2,8 @@
 //
 // This closes the gap between the editor (which authors the conceptual
 // channel/agent/action/decision graph) and the harness (which runs maestro's
-// node kinds: agent / action / user). The output is a `.maestro/flows/<id>.yaml`
-// the harness loads with `/flow <id>` and validates before running.
+// node kinds: agent / action / user). The output is a `.maestro/workflows/<id>.yaml`
+// the harness loads with `/workflow <id>` and validates before running.
 //
 // Node-kind mapping:
 //   agent                       -> agent  (agent: <ref>, prompt: |...)

@@ -123,11 +123,11 @@ fn flows_dir(dir: &str) -> PathBuf {
     Path::new(dir).join(".flowstate").join("flows")
 }
 
-/// `<dir>/.maestro/flows` -- where compiled, runnable maestro flows land. The
-/// harness loads these with `/flow <name>`; the editor's `.flowstate/` library
+/// `<dir>/.maestro/workflows` holds compiled maestro flows. The
+/// harness loads these with `/workflow <name>`; the editor's `.flowstate/` library
 /// holds the authored source, this holds the compiled YAML.
 fn maestro_flows_dir(dir: &str) -> PathBuf {
-    Path::new(dir).join(".maestro").join("flows")
+    Path::new(dir).join(".maestro").join("workflows")
 }
 
 /// Atomic write (temp + rename) into `dir`, so a crash mid-write can never leave
@@ -275,9 +275,9 @@ pub fn write_flow(dir: String, name: String, flow: FlowDefinition) -> Result<(),
     Ok(())
 }
 
-/// Write a compiled maestro flow (YAML) to `<dir>/.maestro/flows/<name>.yaml`.
+/// Write a compiled maestro flow (YAML) to `<dir>/.maestro/workflows/<name>.yaml`.
 /// This is the runnable artifact the editor produces from an authored flow; the
-/// harness loads it with `/flow <name>`. Returns the path written, for the UI.
+/// harness loads it with `/workflow <name>`. Returns the path written, for the UI.
 #[tauri::command]
 pub fn write_maestro_flow(dir: String, name: String, yaml: String) -> Result<String, String> {
     safe_name(&name)?;
@@ -297,7 +297,7 @@ pub fn delete_flow(dir: String, name: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Delete a compiled maestro flow (`.maestro/flows/<name>.yaml`). A missing file
+/// Delete a compiled maestro flow (`.maestro/workflows/<name>.yaml`). A missing file
 /// is not an error (idempotent) -- the flow may never have been compiled.
 #[tauri::command]
 pub fn delete_maestro_flow(dir: String, name: String) -> Result<(), String> {
@@ -539,20 +539,26 @@ mod tests {
     fn delete_maestro_flow_removes_yaml_and_is_idempotent() {
         let tmp = TempDir::new("delete-maestro");
         write_maestro_flow(tmp.dir(), "gone".into(), "version: 1\n".into()).expect("write");
-        assert!(maestro_flows_dir(&tmp.dir()).join("gone.yaml").is_file());
+        let on_disk = tmp.path.join(".maestro/workflows/gone.yaml");
+        assert!(on_disk.is_file());
+        write_flow(tmp.dir(), "gone".into(), sample_flow()).expect("write source");
 
         delete_maestro_flow(tmp.dir(), "gone".into()).expect("delete");
-        assert!(!maestro_flows_dir(&tmp.dir()).join("gone.yaml").exists());
+        assert!(!on_disk.exists());
+        assert_eq!(read_flow(tmp.dir(), "gone".into()).unwrap(), sample_flow());
         // Deleting a missing compiled flow is a no-op, not an error.
         delete_maestro_flow(tmp.dir(), "gone".into()).expect("idempotent delete");
     }
 
     #[test]
-    fn write_maestro_flow_lands_under_dot_maestro() {
+    fn write_maestro_flow_lands_under_named_workflows() {
         let tmp = TempDir::new("maestro");
         let yaml = "version: 1\ninitial: a\nnodes:\n  a:\n    kind: action\n    action: log\n    message: hi\n    terminal: success\n";
         let path = write_maestro_flow(tmp.dir(), "residence".into(), yaml.into()).expect("write");
-        let on_disk = maestro_flows_dir(&tmp.dir()).join("residence.yaml");
+        let on_disk = tmp.path.join(".maestro/workflows/residence.yaml");
+        assert_eq!(PathBuf::from(&path), on_disk);
+        assert!(!tmp.path.join(".maestro/flows").exists());
+        assert!(!tmp.path.join(".flowstate").exists());
         assert!(on_disk.is_file(), "compiled flow should exist at {path}");
         let back = std::fs::read_to_string(&on_disk).expect("read back");
         assert_eq!(back, yaml, "compiled YAML round-trips verbatim");

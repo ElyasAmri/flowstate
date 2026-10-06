@@ -32,9 +32,10 @@ the override; remove it once WebdriverIO selects the fixed manager itself.
    ```
 
    (On Linux use `WebKitWebDriver` + `xvfb` in CI; set `MSEDGEDRIVER_PATH` to it.)
-3. **A built debug binary** of the app:
+3. **A built debug binary** of the app with demo fixtures enabled:
 
    ```pwsh
+   $env:VITE_DEMO_MODE = "1"
    npm --prefix app run tauri build -- --debug --no-bundle
    ```
 
@@ -57,14 +58,24 @@ The test prints `[e2e] ...` progress and ends with
 1. App shell renders; the **flow selector** is the default view (navigation is
    the in-app sidebar — there is no native menubar). Click the fixture's selector
    card (`[data-flow-id="residence-certificate-runnable"]`) to open it in the editor.
-2. The fixture flow loads with **8 nodes / 10 transitions**
+2. The fixture flow loads with **9 nodes / 11 transitions**
    (`[data-testid="flow-counts"]`).
-3. On mount the editor autosaves the fixture →
-   `<sandbox>/.flowstate/flows/residence-certificate-runnable.json` exists and parses
-   to 8 nodes (triggered via an inbound channel node, so there is no `startNodeId`).
-4. Add a node via the palette (`[data-flow-kind="action"]`) → count → **9 nodes**.
-5. The debounced autosave fires → `[data-testid="save-state"]` shows **Saved**.
-6. The on-disk JSON is re-read and now has **9 nodes** including the action node.
+3. The persisted fixture exists at
+   `<sandbox>/.flowstate/flows/residence-certificate-runnable.json` and parses
+   to 9 nodes (triggered via an inbound channel node, so there is no `startNodeId`).
+4. Ctrl+S exports the fixture to
+   `<sandbox>/.maestro/workflows/residence-certificate-runnable.yaml`; the returned
+   artifact contains the expected flow and entry node, with no obsolete export directory.
+5. Add a disconnected action node via the palette (`[data-flow-kind="action"]`)
+   and observe **10 nodes**, a **Saved** indicator, and 10 nodes in the authored JSON.
+6. The compile error banner reports an unreachable node. The last good exported
+   YAML remains unchanged.
+7. Undo returns the editor and authored JSON to 9 nodes, clears the compile error,
+   and reproduces the good YAML.
+
+This is automated native UI coverage of export paths and editor validation, not
+proof that current Maestro accepts the compiler's YAML schema. No provider calls
+are made.
 
 ## Env vars
 
@@ -74,6 +85,11 @@ The test prints `[e2e] ...` progress and ends with
 | `FLOWSTATE_APP_BINARY` | Path to the built debug binary   | `app/src-tauri/target/debug/flowstate(.exe)`     |
 | `TAURI_DRIVER_PATH`    | Path to `tauri-driver`           | `~/.cargo/bin/tauri-driver(.exe)`                |
 | `FLOWSTATE_PROJECT_DIR`| Sandbox dir for the flow library | `<repo>/.local/e2e-sandbox` (wiped each run)     |
+| `WEBVIEW2_USER_DATA_FOLDER` | Isolated WebView2 browser profile | WebView2 default |
+
+Use a fresh, explicit sandbox and WebView2 profile for isolated checks. The test
+removes the sandbox at startup, so never point it at a user project. Port 4444
+must be free; do not stop an unrelated process to claim it.
 
 `FLOWSTATE_PROJECT_DIR` is the same env var the Rust backend reads
 (`flows::project_dir`), so the app under test writes flows into the test sandbox.

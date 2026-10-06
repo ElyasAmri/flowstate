@@ -81,13 +81,13 @@ The same authored flow drives two execution paths:
    actions and Fanar agent calls, are delegated to native Tauri commands
    (`run_shell`, `run_agent` in `app/src-tauri/src/commands/run.rs`).
 
-2. **Compiled maestro flow (production path).** The editor compiles an authored
+2. **Compiled maestro flow (export path).** The editor compiles an authored
    flow to a maestro-harness YAML state machine
-   (`app/src/lib/flow/compile.ts` -> `.maestro/flows/<id>.yaml`). Node kinds map
+   (`app/src/lib/flow/compile.ts` -> `.maestro/workflows/<id>.yaml`). Node kinds map
    to harness nodes (`agent` -> agent, `action` -> shell/set_var/log/send,
-   human gate -> a `user` approval node). The harness then runs it headlessly
-   with Fanar as its model backend. The editor's authored source is the truth;
-   the compiled YAML is a build artifact.
+   human gate -> a `user` approval node). The editor's authored source is the truth;
+   the compiled YAML is a build artifact. Current Maestro discovers this directory,
+   but its workflow schema still requires a separate compiler-format migration.
 
 Both paths reach Fanar the same way, through the OpenAI-compatible
 chat-completions contract described below.
@@ -332,10 +332,13 @@ override).
 
 ### 4.5 Compile to the maestro harness
 
-Compiling an authored flow emits `.maestro/flows/<id>.yaml`, the deterministic
-state machine the headless harness runs in production, with Fanar as its model
-backend. The authored JSON is the source of truth; the YAML is regenerated, not
-hand-edited.
+Compiling an authored flow emits `.maestro/workflows/<id>.yaml`. The authored
+JSON is the source of truth; the YAML is regenerated, not hand-edited.
+Current Maestro discovers named workflows here with
+`/workflow <id>` and validates their contents before execution. This path update
+does not migrate the compiler's YAML format to Maestro's current workflow schema;
+format compatibility is separate work. The editor continues to save and load its
+authored JSON under `.flowstate/flows/`.
 
 ## 5. Repository layout
 

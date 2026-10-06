@@ -204,6 +204,21 @@ async function main(): Promise<void> {
     }
     log("channel registry verified on disk (tagged binding, node references channel)");
 
+    // Ctrl+S uses the editor's save/compile handler and real native export command.
+    // Discovery-path coverage only: current Maestro YAML schema migration is separate.
+    const workflowFile = path.join(SANDBOX, ".maestro", "workflows", `${FLOW_ID}.yaml`);
+    assert.ok(!existsSync(workflowFile), "opening a saved flow should not export it yet");
+    await browser.execute(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+    });
+    await waitFor("Ctrl+S exports named Maestro workflow", async () => existsSync(workflowFile));
+    const compiledYaml = readFileSync(workflowFile, "utf8");
+    assert.ok(compiledYaml.includes(`# Source flow: Residence Certificate Request (${FLOW_ID})`));
+    assert.ok(compiledYaml.includes("initial: n-input\n"), "export contains the compiled entry node");
+    assert.ok(!existsSync(path.join(SANDBOX, ".maestro", "flows")), "no obsolete export directory");
+    assert.ok(!(await browser.$('[data-testid="compile-result"]').isExisting()), "valid flow compiles without an error banner");
+    log(`UI compile wrote ${workflowFile} (${compiledYaml.length} characters)`);
+
     // 5) Canvas interaction: add a node via the palette (data-flow-kind) -> the
     //    count increments to 10 and the debounced autosave (write_flow) fires.
     await browser.execute(() => {
@@ -234,7 +249,25 @@ async function main(): Promise<void> {
         "persisted flow should contain an action node",
       );
     }
-    log("disk round-trip verified (autosaved 9 nodes incl. action)");
+    log("disk round-trip verified (autosaved 10 nodes incl. action)");
+
+    // The disconnected node persists as authored JSON, but must not replace good YAML.
+    await waitFor("invalid edit shows compile failure", async () => {
+      const alert = await browser!.$('[data-testid="compile-result"]');
+      return (await alert.isExisting()) && (await alert.getText()).includes("is unreachable from any entry node");
+    });
+    assert.equal(readFileSync(workflowFile, "utf8"), compiledYaml, "failed compile preserves the last good export");
+    log("invalid UI edit shows compile error and preserves the last good YAML");
+
+    // Undo the invalid edit through the UI and compile again to exercise recovery.
+    await (await browser.$('[data-testid="undo"]')).click();
+    await waitFor("undo restores valid flow and clears compile error", async () =>
+      (await countsText(browser!)).startsWith("9 nodes") &&
+      !(await browser!.$('[data-testid="compile-result"]').isExisting()) &&
+      JSON.parse(readFileSync(flowFile, "utf8")).nodes.length === 9,
+    );
+    assert.equal(readFileSync(workflowFile, "utf8"), compiledYaml);
+    log("undo restores valid source and clears the compile error");
 
     log("ALL E2E ASSERTIONS PASSED");
   } finally {

@@ -294,7 +294,7 @@ export const draftDecisionLetter: FlowDefinition = {
  * docs/channel-model.md) and carrying the executable detail the compiler needs:
  * agent prompts, action ops, flow vars, branch guards in the harness expression
  * language, and per-branch `set`s. Clicking "Compile" produces a clean
- * `.maestro/flows/<id>.yaml` the harness runs with `/flow <id>`.
+ * `.maestro/workflows/<id>.yaml` the harness runs with `/workflow <id>`.
  *
  * Where execution demands it the model uses concrete ops: identity validation is
  * a deterministic shell action (a service channel can't yield an exit code to
