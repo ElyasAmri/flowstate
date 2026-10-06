@@ -299,11 +299,11 @@ export class FlowEditor {
   }
 
   /**
-   * Compile this flow to a runnable maestro flow and write it to
-   * `<project>/.maestro/workflows/<name>.yaml` (the harness loads it with
-   * `/workflow <name>`). Returns the compile errors without writing if the flow is
-   * not yet runnable. Off-Tauri the compile still runs but there's nowhere to
-   * write, so it reports that.
+   * Compile this flow to maestro YAML and write it to
+   * `<project>/.maestro/workflows/<name>.yaml`, discovered by `/workflow <name>`.
+   * Returns editor compile errors without writing. Successful export does not
+   * establish Maestro loader acceptance; see demo.md section 4.5. Off-Tauri the
+   * compile still runs but there's nowhere to write, so it reports that.
    */
   async compileToMaestro(): Promise<CompileOutcome> {
     const { yaml, errors } = compileFlow(this.serialize(), this.channels);
@@ -414,7 +414,7 @@ export class FlowEditor {
 
   /**
    * Rename the flow: set its display `title` and, when the derived file name
-   * changes, move it on disk -- write under the new name, then delete the old
+   * changes, move it on disk: write under the new name, then delete the old
    * `.json` and its compiled `.maestro/workflows/<old>.yaml`. Recompiles under the
    * new name. Returns the new file name on success, or an error string.
    *

@@ -1,9 +1,10 @@
-// Compiler: an authored FlowDefinition -> an executable maestro flow (YAML).
+// Compiler: an authored FlowDefinition -> maestro workflow YAML.
 //
-// This closes the gap between the editor (which authors the conceptual
-// channel/agent/action/decision graph) and the harness (which runs maestro's
-// node kinds: agent / action / user). The output is a `.maestro/workflows/<id>.yaml`
-// the harness loads with `/workflow <id>` and validates before running.
+// Maps the editor's channel/agent/action/decision graph to Maestro's
+// agent/action/user nodes. Exports go to `.maestro/workflows/<id>.yaml`, discovered
+// by `/workflow <id>`. Maestro validates them before execution; the editor does
+// not yet mirror shell-interpolation, single-root reachability, or expression
+// validation. See demo.md section 4.5 for the remaining loader validation gaps.
 //
 // Node-kind mapping:
 //   agent                       -> agent  (agent: <ref>, prompt: |...)
@@ -13,14 +14,14 @@
 //   action op=send              -> action: send    (to, message)
 //   decision                    -> action: log     (pass-through; out-edge guards branch)
 //   channel inbound (entry)     -> action: log     (receipt; the entry node)
-//   channel outbound ui, gating -> user            (approval: true) -- a human step
+//   channel outbound ui, gating -> user            (approval: true, a human step)
 //   channel outbound, terminal  -> action: log + terminal: success  (returns a result)
 //   channel outbound service    -> action: log     (service stub; swap to op=shell to wire)
 //
 // The flow has no global start: it is triggered by submitting a payload to an
 // inbound channel node (a "door"). The compiler picks the first inbound channel
 // node as the maestro `initial`. Edge guards become `when:` and edge assignments
-// become `set:`. Determinism lives in the graph, exactly as the harness expects.
+// become `set:`. Loader acceptance still requires Maestro's validation.
 
 import type {
   ChannelRegistry,

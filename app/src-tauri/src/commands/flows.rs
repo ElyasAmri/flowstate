@@ -124,8 +124,9 @@ fn flows_dir(dir: &str) -> PathBuf {
 }
 
 /// `<dir>/.maestro/workflows` holds compiled maestro flows. The
-/// harness loads these with `/workflow <name>`; the editor's `.flowstate/` library
-/// holds the authored source, this holds the compiled YAML.
+/// harness discovers these with `/workflow <name>` and validates them before
+/// execution. The editor's `.flowstate/` library holds the authored source;
+/// this directory holds the compiled YAML.
 fn maestro_flows_dir(dir: &str) -> PathBuf {
     Path::new(dir).join(".maestro").join("workflows")
 }
@@ -276,8 +277,8 @@ pub fn write_flow(dir: String, name: String, flow: FlowDefinition) -> Result<(),
 }
 
 /// Write a compiled maestro flow (YAML) to `<dir>/.maestro/workflows/<name>.yaml`.
-/// This is the runnable artifact the editor produces from an authored flow; the
-/// harness loads it with `/workflow <name>`. Returns the path written, for the UI.
+/// Returns the path written, for the UI. Persistence does not establish that the
+/// artifact passes Maestro's `/workflow <name>` loader validation.
 #[tauri::command]
 pub fn write_maestro_flow(dir: String, name: String, yaml: String) -> Result<String, String> {
     safe_name(&name)?;
@@ -298,7 +299,7 @@ pub fn delete_flow(dir: String, name: String) -> Result<(), String> {
 }
 
 /// Delete a compiled maestro flow (`.maestro/workflows/<name>.yaml`). A missing file
-/// is not an error (idempotent) -- the flow may never have been compiled.
+/// is not an error (idempotent); the flow may never have been compiled.
 #[tauri::command]
 pub fn delete_maestro_flow(dir: String, name: String) -> Result<(), String> {
     safe_name(&name)?;

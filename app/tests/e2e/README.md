@@ -74,8 +74,9 @@ The test prints `[e2e] ...` progress and ends with
    and reproduces the good YAML.
 
 This is automated native UI coverage of export paths and editor validation, not
-proof that current Maestro accepts the compiler's YAML schema. No provider calls
-are made.
+proof of Maestro loader acceptance. The fixture's interpolated shell command is
+rejected by Maestro; see demo.md section 4.5 for this and other validation gaps.
+No provider calls are made.
 
 ## Env vars
 

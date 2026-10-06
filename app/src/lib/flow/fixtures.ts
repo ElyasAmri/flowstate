@@ -293,12 +293,14 @@ export const draftDecisionLetter: FlowDefinition = {
  * The bundled worked example, authored entirely in the channel model (see
  * docs/channel-model.md) and carrying the executable detail the compiler needs:
  * agent prompts, action ops, flow vars, branch guards in the harness expression
- * language, and per-branch `set`s. Clicking "Compile" produces a clean
- * `.maestro/workflows/<id>.yaml` the harness runs with `/workflow <id>`.
+ * language, and per-branch `set`s. Export produces `.maestro/workflows/<id>.yaml`
+ * for `/workflow <id>` discovery, not a guarantee of loader acceptance. This
+ * example's shell command interpolates `national_id`, which Maestro rejects;
+ * see demo.md section 4.5 for the remaining validation gaps.
  *
  * Where execution demands it the model uses concrete ops: identity validation is
  * a deterministic shell action (a service channel can't yield an exit code to
- * branch on), and the address agent emits a VERDICT the decision branches on --
+ * branch on), and the address agent emits a VERDICT the decision branches on,
  * carried through a variable, because a node's guards see only the immediately
  * preceding node's outcome.
  */

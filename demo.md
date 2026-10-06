@@ -86,8 +86,9 @@ The same authored flow drives two execution paths:
    (`app/src/lib/flow/compile.ts` -> `.maestro/workflows/<id>.yaml`). Node kinds map
    to harness nodes (`agent` -> agent, `action` -> shell/set_var/log/send,
    human gate -> a `user` approval node). The editor's authored source is the truth;
-   the compiled YAML is a build artifact. Current Maestro discovers this directory,
-   but its workflow schema still requires a separate compiler-format migration.
+   the compiled YAML is a build artifact. Current Maestro discovers this directory
+   and accepts the emitted state-machine shape, but performs additional validation
+   that the editor does not yet mirror (see section 4.5).
 
 Both paths reach Fanar the same way, through the OpenAI-compatible
 chat-completions contract described below.
@@ -335,10 +336,22 @@ override).
 Compiling an authored flow emits `.maestro/workflows/<id>.yaml`. The authored
 JSON is the source of truth; the YAML is regenerated, not hand-edited.
 Current Maestro discovers named workflows here with
-`/workflow <id>` and validates their contents before execution. This path update
-does not migrate the compiler's YAML format to Maestro's current workflow schema;
-format compatibility is separate work. The editor continues to save and load its
-authored JSON under `.flowstate/flows/`.
+`/workflow <id>` and validates their contents before execution. The emitted
+`version`/`initial`/`nodes` structure and node/action/transition fields match the
+current protocol; successful export does not establish loader acceptance:
+
+- Shell commands pass through unchanged. The bundled residence-certificate
+  example emits `id="{{national_id}}"`, which Maestro rejects because shell
+  commands cannot interpolate workflow data; Maestro requires `env` or `stdin`.
+- The compiler selects the first entry node as `initial` but checks reachability
+  from all entry nodes. A multi-entry graph can pass the editor's checks while
+  failing Maestro's requirement that every node be reachable from `initial`.
+- Guards and assignment expressions pass through without Maestro's expression
+  parsing and function-call validation, so invalid expressions can fail loading.
+
+These are remaining validation gaps, not a wholesale YAML-format migration.
+This path fix does not change compiler semantics. The editor continues to save
+and load its authored JSON under `.flowstate/flows/`.
 
 ## 5. Repository layout
 

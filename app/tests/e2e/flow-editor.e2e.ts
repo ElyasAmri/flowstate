@@ -205,7 +205,7 @@ async function main(): Promise<void> {
     log("channel registry verified on disk (tagged binding, node references channel)");
 
     // Ctrl+S uses the editor's save/compile handler and real native export command.
-    // Discovery-path coverage only: current Maestro YAML schema migration is separate.
+    // Discovery-path coverage only; Maestro loader validation is not exercised.
     const workflowFile = path.join(SANDBOX, ".maestro", "workflows", `${FLOW_ID}.yaml`);
     assert.ok(!existsSync(workflowFile), "opening a saved flow should not export it yet");
     await browser.execute(() => {
