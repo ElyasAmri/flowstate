@@ -79,6 +79,23 @@ impl<'a> ServerEffects<'a> {
         }
     }
 
+    /// Configuration checks only; no request or workflow execution is performed.
+    pub fn validate_agent_backend(&self, agent_ref: Option<&str>) -> Result<(), String> {
+        let backend = self.select(agent_ref)?;
+        match backend.kind.as_str() {
+            "static" if backend.reply.is_some() => Ok(()),
+            "static" => Err(format!("static backend {:?} has no reply", backend.name)),
+            "openai" => {
+                if backend.base_url.as_deref().is_none_or(str::is_empty)
+                    || backend.model.as_deref().is_none_or(str::is_empty) {
+                    return Err(format!("backend {:?} requires base_url and model", backend.name));
+                }
+                resolve_key(backend).map(|_| ())
+            }
+            kind => Err(format!("backend {:?}: unknown kind {kind:?}", backend.name)),
+        }
+    }
+
     /// `agentRef` names the backend; with no ref, a backend named "default";
     /// with a single registered backend, that one.
     fn select(&self, agent_ref: Option<&str>) -> Result<&Backend, String> {

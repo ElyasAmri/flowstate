@@ -17,6 +17,7 @@
     type DocumentView,
     type UserView,
   } from "../lib/api";
+  import RecoveryPanel from "./RecoveryPanel.svelte";
   import { t, lang, setLang } from "../lib/i18n.svelte";
 
   let token = $state(localStorage.getItem("flowstate_session") ?? "");
@@ -24,6 +25,8 @@
   let username = $state("");
   let password = $state("");
   let connected = $state(false);
+  let recoveryOpen = $state(false);
+  const canRecover = $derived(connected && (!user || user.role === "admin"));
   let connectError = $state("");
 
   // Restore a live session on load.
@@ -46,6 +49,7 @@
     connected = false;
     user = null;
     selected = null;
+    recoveryOpen = false;
     token = "";
     localStorage.removeItem("flowstate_session");
   }
@@ -98,7 +102,7 @@
 
   // Poll the queue while connected and no case is open.
   $effect(() => {
-    if (!connected || selected) return;
+    if (!connected || selected || recoveryOpen) return;
     const id = setInterval(() => void refresh().catch(onApiError), 5000);
     return () => clearInterval(id);
   });
@@ -192,6 +196,13 @@
     </div>
   </header>
 
+  {#if canRecover && !selected}
+    <div class="tabs">
+      <button class:active={!recoveryOpen} onclick={() => { recoveryOpen = false; void refresh().catch(onApiError); }}>{t("openTasks")}</button>
+      <button data-testid="open-recovery" class:active={recoveryOpen} onclick={() => (recoveryOpen = true)}>{t("recoveryQueue")}</button>
+    </div>
+  {/if}
+
   {#if !connected}
     <form class="card" onsubmit={connect}>
       <label class="field">
@@ -218,6 +229,8 @@
       {#if connectError}<p class="error">{connectError}</p>{/if}
       <button class="primary" type="submit">{t("signIn")}</button>
     </form>
+  {:else if recoveryOpen && canRecover}
+    {#key token}<RecoveryPanel {token} onexpired={endSession} />{/key}
   {:else if !selected}
     <div class="card">
       <h2>{t("openTasks")}</h2>

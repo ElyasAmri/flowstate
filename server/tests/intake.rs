@@ -4,7 +4,7 @@ use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
-use flowstate_server::{api::app, effects::BackendRegistry, executor::Core};
+use flowstate_server::{api::app, effects::BackendRegistry, executor::{Core, RecoveryDecision}};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Arc};
@@ -214,7 +214,7 @@ async fn claimed_work_is_retained_for_review_after_restart_not_blindly_reexecute
     let conn = rusqlite::Connection::open(dir.join("db.sqlite")).unwrap();
     // Fault injection: persisted state after a worker claimed the segment,
     // before any result was committed. External success is unknowable here.
-    conn.execute_batch("BEGIN; UPDATE intake_jobs SET status = 'running', claimed_at = datetime('now'); UPDATE runs SET status = 'running'; UPDATE cases SET status = 'running'; COMMIT;").unwrap();
+    conn.execute_batch("BEGIN; UPDATE intake_jobs SET status = 'running', execution_started = 1, claimed_at = datetime('now'); UPDATE runs SET status = 'running'; UPDATE cases SET status = 'running'; COMMIT;").unwrap();
     drop(conn);
     drop(core);
     let core = Arc::new(
@@ -352,12 +352,15 @@ async fn unavailable_backend_fails_the_case_without_losing_its_receipt() {
     let key = key();
     let (status, receipt) = submit(&core, &key, body("Student")).await;
     assert_eq!(status, StatusCode::ACCEPTED);
-    assert!(core.process_next_intake().unwrap());
+    assert!(core.process_next_intake().is_err());
     let case = core
         .case_by_reference(receipt["referenceNo"].as_str().unwrap())
         .unwrap();
     assert_eq!(case.status, "failed");
-    assert!(case.error.unwrap().contains("no backend named"));
+    assert!(case.error.unwrap().contains("staff review"));
+    let detail = core.recovery_detail(receipt["runId"].as_str().unwrap()).unwrap();
+    assert!(detail.case.retry_safe);
+    assert!(detail.case.diagnostic.unwrap().contains("no backend named"));
     assert_eq!(submit(&core, &key, body("Student")).await.1, receipt);
     drop(core);
     std::fs::remove_dir_all(dir).unwrap();
@@ -389,6 +392,187 @@ async fn a_broken_job_is_retained_as_failed_without_starving_the_queue() {
         "done"
     );
     drop(conn);
+    drop(core);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn recovery_decision(action: &str, count: i64) -> RecoveryDecision {
+    serde_json::from_value(json!({
+        "action": action, "expectedEventCount": count,
+        "note": "Checked authoritative system", "evidence": "ticket/local-123"
+    })).unwrap()
+}
+
+fn interrupt(dir: &std::path::Path, started: bool) {
+    let conn = rusqlite::Connection::open(dir.join("db.sqlite")).unwrap();
+    conn.execute("UPDATE intake_jobs SET status = 'running', execution_started = ?1", [started]).unwrap();
+    conn.execute_batch("UPDATE runs SET status = 'running'; UPDATE cases SET status = 'running';").unwrap();
+}
+
+#[tokio::test]
+async fn recovery_retry_preserves_receipt_documents_and_audit_across_restart() {
+    let (dir, core) = setup(10);
+    let doc = core.save_upload("scan.png", "image/png", b"test").unwrap();
+    let request = json!({"payload": {"name": "Student", "scan": doc.id}, "attachments": [doc.id]});
+    let key = key();
+    let (_, receipt) = submit(&core, &key, request.clone()).await;
+    interrupt(&dir, false);
+    drop(core);
+    let core = Arc::new(Core::open(dir.join("db.sqlite").to_str().unwrap(), BackendRegistry::new(), None).unwrap());
+    assert_eq!(core.recover().unwrap(), 1);
+    let run = receipt["runId"].as_str().unwrap();
+    let detail = core.recovery_detail(run).unwrap();
+    assert!(detail.case.retry_safe);
+    let count = detail.case.event_count;
+    core.decide_recovery(run, recovery_decision("record_review", count), json!({"kind":"machine"})).unwrap();
+    assert!(core.decide_recovery(run, recovery_decision("retry", count), json!({})).is_err());
+    core.decide_recovery(run, recovery_decision("retry", count + 1), json!({"kind":"machine"})).unwrap();
+    assert!(core.recovery_cases(0, 50).unwrap().is_empty());
+    assert!(core.decide_recovery(run, recovery_decision("retry", count + 1), json!({})).is_err());
+    drop(core);
+    let core = Arc::new(Core::open(dir.join("db.sqlite").to_str().unwrap(), BackendRegistry::new(), None).unwrap());
+    assert_eq!(core.recover().unwrap(), 0);
+    assert!(core.process_next_intake().unwrap());
+    assert!(!core.process_next_intake().unwrap());
+    let reference = receipt["referenceNo"].as_str().unwrap();
+    assert_eq!(core.case_by_reference(reference).unwrap().status, "done");
+    assert_eq!(submit(&core, &key, request).await.1, receipt);
+    assert_eq!(count_cases(&dir), 1);
+    assert_eq!(core.case_documents(reference).unwrap().len(), 1);
+    let audit = serde_json::to_value(core.audit(run).unwrap()).unwrap();
+    assert_eq!(audit["chainValid"], true);
+    let events = audit["events"].as_array().unwrap();
+    assert_eq!(events.iter().filter(|e| e["kind"] == "recovery_decision").count(), 2);
+    assert_eq!(events.iter().filter(|e| e["kind"] == "run_finished").count(), 1);
+    assert_eq!(events.iter().find(|e| e["detail"]["action"] == "retry").unwrap()["detail"]["retryBasis"], "execution_not_started");
+    drop(core);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn uncertain_execution_requires_reconciliation_and_terminal_decisions_are_final() {
+    for action in ["close_external", "cancel"] {
+        let (dir, core) = setup(10);
+        let (_, receipt) = submit(&core, &key(), body("Student")).await;
+        interrupt(&dir, true);
+        assert_eq!(core.recover().unwrap(), 1);
+        let run = receipt["runId"].as_str().unwrap();
+        let detail = core.recovery_detail(run).unwrap();
+        assert!(!detail.case.retry_safe);
+        let count = detail.case.event_count;
+        assert!(core.decide_recovery(run, recovery_decision("retry", count), json!({})).is_err());
+        let mut missing_evidence = recovery_decision("close_external", count);
+        missing_evidence.evidence = None;
+        assert!(core.decide_recovery(run, missing_evidence, json!({})).is_err());
+        let conn = rusqlite::Connection::open(dir.join("db.sqlite")).unwrap();
+        conn.execute_batch("INSERT INTO notifications (id, case_id, contact, body, status) SELECT 'pending', id, 'local@example.test', 'pending message', 'pending' FROM cases;
+            INSERT INTO notifications (id, case_id, contact, body, status) SELECT 'sent', id, 'local@example.test', 'sent message', 'sent' FROM cases;").unwrap();
+        let result = core.decide_recovery(run, recovery_decision(action, count), json!({"kind":"user", "id":"admin"})).unwrap();
+        let pending: String = conn.query_row("SELECT status FROM notifications WHERE id = 'pending'", [], |row| row.get(0)).unwrap();
+        let sent: String = conn.query_row("SELECT status FROM notifications WHERE id = 'sent'", [], |row| row.get(0)).unwrap();
+        assert_eq!(pending, "cancelled");
+        assert_eq!(sent, "sent");
+        drop(conn);
+        assert_eq!(result.status, if action == "cancel" { "cancelled" } else { "closed" });
+        assert!(result.outcome.is_none());
+        assert!(result.result.is_empty());
+        assert!(core.recovery_cases(0, 50).unwrap().is_empty());
+        assert!(!core.process_next_intake().unwrap());
+        assert!(core.decide_recovery(run, recovery_decision("retry", count + 1), json!({})).is_err());
+        let detail = core.recovery_detail(run).unwrap();
+        assert!(detail.audit.chain_valid);
+        assert!(detail.documents.is_empty());
+        assert_eq!(count_cases(&dir), 1);
+        drop(core);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn recovery_decisions_are_atomic_and_validate_audit_capacity_and_reason() {
+    let (dir, core) = setup(1);
+    let (_, receipt) = submit(&core, &key(), body("Student")).await;
+    interrupt(&dir, false);
+    core.recover().unwrap();
+    let run = receipt["runId"].as_str().unwrap();
+    let count = core.recovery_detail(run).unwrap().case.event_count;
+    let mut empty = recovery_decision("retry", count);
+    empty.note = "  ".into();
+    assert!(core.decide_recovery(run, empty, json!({})).is_err());
+    let (_, queued) = submit(&core, &key(), body("Other")).await;
+    assert_eq!(queued["status"], "queued");
+    assert!(core.decide_recovery(run, recovery_decision("retry", count), json!({})).is_err());
+    assert_eq!(core.recovery_detail(run).unwrap().case.event_count, count);
+    core.process_next_intake().unwrap();
+    let mut decisions = Vec::new();
+    for _ in 0..8 {
+        let core = core.clone();
+        let run = run.to_string();
+        decisions.push(tokio::task::spawn_blocking(move || core.decide_recovery(&run, recovery_decision("record_review", count), json!({}))));
+    }
+    let mut successes = 0;
+    for decision in decisions { successes += usize::from(decision.await.unwrap().is_ok()); }
+    assert_eq!(successes, 1);
+    let conn = rusqlite::Connection::open(dir.join("db.sqlite")).unwrap();
+    conn.execute("UPDATE run_events SET detail = '{}' WHERE run_id = ?1 AND seq = 0", [run]).unwrap();
+    assert!(!core.recovery_detail(run).unwrap().audit.chain_valid);
+    for action in ["retry", "record_review", "close_external", "cancel"] {
+        assert!(core.decide_recovery(run, recovery_decision(action, count + 1), json!({})).is_err());
+    }
+    drop(conn);
+    drop(core);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn legacy_jobs_fail_closed_and_recovery_writes_roll_back_together() {
+    let (dir, core) = setup(10);
+    let (_, receipt) = submit(&core, &key(), body("Student")).await;
+    interrupt(&dir, false);
+    core.recover().unwrap();
+    let run = receipt["runId"].as_str().unwrap();
+    let count = core.recovery_detail(run).unwrap().case.event_count;
+    let conn = rusqlite::Connection::open(dir.join("db.sqlite")).unwrap();
+    conn.execute_batch("CREATE TRIGGER reject_recovery BEFORE INSERT ON run_events WHEN NEW.kind = 'recovery_decision' BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END;").unwrap();
+    assert!(core.decide_recovery(run, recovery_decision("retry", count), json!({})).is_err());
+    let detail = core.recovery_detail(run).unwrap();
+    assert!(detail.case.retry_safe);
+    assert_eq!(detail.case.intake_status.as_deref(), Some("interrupted"));
+    assert_eq!(detail.case.event_count, count);
+    assert!(!core.process_next_intake().unwrap());
+    conn.execute_batch("DROP TRIGGER reject_recovery; ALTER TABLE intake_jobs DROP COLUMN execution_started;").unwrap();
+    drop(conn);
+    drop(core);
+    let core = Core::open(dir.join("db.sqlite").to_str().unwrap(), BackendRegistry::new(), None).unwrap();
+    assert!(!core.recovery_detail(run).unwrap().case.retry_safe);
+    assert!(core.decide_recovery(run, recovery_decision("retry", count), json!({})).is_err());
+    assert!(core.recovery_detail(run).unwrap().audit.chain_valid);
+    drop(core);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn recovery_routes_require_admin_and_attribute_decisions() {
+    let (dir, core) = setup(10);
+    let (_, receipt) = submit(&core, &key(), body("Student")).await;
+    interrupt(&dir, false);
+    core.recover().unwrap();
+    core.create_user("admin", "Admin", "admin", "recovery-test-password").unwrap();
+    core.create_user("clerk", "Clerk", "bureaucrat", "recovery-test-password").unwrap();
+    let admin = core.login("admin", "recovery-test-password").unwrap();
+    let clerk = core.login("clerk", "recovery-test-password").unwrap();
+    let run = receipt["runId"].as_str().unwrap();
+    let count = core.recovery_detail(run).unwrap().case.event_count;
+    for (token, expected) in [(None, StatusCode::UNAUTHORIZED), (Some(clerk.token.as_str()), StatusCode::FORBIDDEN), (Some(admin.token.as_str()), StatusCode::OK)] {
+        for (method, path) in [("GET", "/api/recovery".into()), ("GET", format!("/api/recovery/{run}")), ("POST", format!("/api/recovery/{run}"))] {
+            let mut request = Request::builder().method(method).uri(path).header("content-type", "application/json");
+            if let Some(token) = token { request = request.header("authorization", format!("Bearer {token}")); }
+            let response = app(core.clone()).oneshot(request.body(Body::from(json!({"action":"record_review", "expectedEventCount":count, "note":"Admin checked"}).to_string())).unwrap()).await.unwrap();
+            assert_eq!(response.status(), expected);
+        }
+    }
+    let audit = serde_json::to_value(core.audit(run).unwrap()).unwrap();
+    assert_eq!(audit["events"].as_array().unwrap().last().unwrap()["detail"]["actor"]["username"], "admin");
     drop(core);
     std::fs::remove_dir_all(dir).unwrap();
 }

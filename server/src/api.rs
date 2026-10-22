@@ -4,7 +4,7 @@
 //! the token is configured; /healthz never does. Handlers run the synchronous
 //! core via spawn_blocking — SQLite work is short, agent calls may not be.
 
-use crate::executor::{CaseView, Core, CoreError, TaskView, UserView};
+use crate::executor::{CaseView, Core, CoreError, RecoveryCase, RecoveryDecision, RecoveryDetail, TaskView, UserView};
 use crate::model::{ChannelDefinition, FlowDefinition, Value};
 use axum::extract::{Extension, Path, Query, Request, State};
 use axum::http::{header::AUTHORIZATION, HeaderMap, StatusCode};
@@ -78,6 +78,8 @@ pub fn app(core: Arc<Core>) -> Router {
         .route("/api/channels", get(list_channels))
         .route("/api/channels/{id}", put(put_channel))
         .route("/api/cases/{reference}/documents", get(case_documents))
+        .route("/api/recovery", get(list_recovery))
+        .route("/api/recovery/{id}", get(recovery_detail).post(decide_recovery))
         .route("/api/tasks", get(list_tasks))
         .route("/api/tasks/{id}/claim", post(claim))
         .route("/api/tasks/{id}/resolve", post(resolve))
@@ -431,6 +433,39 @@ async fn get_case(
     blocking(move || core.case_by_reference(&reference))
         .await
         .map(Json)
+}
+
+#[derive(Deserialize)]
+struct RecoveryQuery {
+    #[serde(default)]
+    offset: u32,
+    limit: Option<u32>,
+}
+
+async fn list_recovery(
+    State(core): State<Arc<Core>>, Extension(auth): Extension<Auth>, Query(query): Query<RecoveryQuery>,
+) -> Result<Json<Vec<RecoveryCase>>, CoreError> {
+    auth.require(&["admin"])?;
+    blocking(move || core.recovery_cases(query.offset, query.limit.unwrap_or(50))).await.map(Json)
+}
+
+async fn recovery_detail(
+    State(core): State<Arc<Core>>, Extension(auth): Extension<Auth>, Path(id): Path<String>,
+) -> Result<Json<RecoveryDetail>, CoreError> {
+    auth.require(&["admin"])?;
+    blocking(move || core.recovery_detail(&id)).await.map(Json)
+}
+
+async fn decide_recovery(
+    State(core): State<Arc<Core>>, Extension(auth): Extension<Auth>, Path(id): Path<String>,
+    Json(decision): Json<RecoveryDecision>,
+) -> Result<Json<CaseView>, CoreError> {
+    auth.require(&["admin"])?;
+    let actor = match auth {
+        Auth::User(user) => serde_json::json!({ "kind": "user", "id": user.id, "username": user.username, "displayName": user.display_name, "role": user.role }),
+        Auth::Machine => serde_json::json!({ "kind": "machine" }),
+    };
+    blocking(move || core.decide_recovery(&id, decision, actor)).await.map(Json)
 }
 
 #[derive(Deserialize)]

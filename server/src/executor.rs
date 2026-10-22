@@ -154,6 +154,44 @@ pub struct CaseView {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RecoveryCase {
+    pub run_id: String,
+    pub case_reference: String,
+    pub flow_id: String,
+    pub case_status: String,
+    pub run_status: String,
+    pub failure_reason: String,
+    pub diagnostic: Option<String>,
+    pub event_count: i64,
+    pub updated_at: String,
+    pub intake_status: Option<String>,
+    pub last_node_id: Option<String>,
+    pub retry_safe: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecoveryDetail {
+    pub case: RecoveryCase,
+    pub audit: AuditView,
+    pub documents: Vec<DocumentView>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryAction { Retry, RecordReview, CloseExternal, Cancel }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecoveryDecision {
+    pub action: RecoveryAction,
+    pub expected_event_count: i64,
+    pub note: String,
+    #[serde(default)]
+    pub evidence: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AuditEvent {
     pub seq: i64,
     pub kind: String,
@@ -257,6 +295,48 @@ impl EventWriter {
         self.seq += 1;
         Ok(())
     }
+}
+
+fn retry_safe(row: &store::RecoveryRow) -> bool {
+    row.case_status == "failed" && row.run_status == "error"
+        && matches!(row.intake_status.as_deref(), Some("failed" | "interrupted"))
+        && !row.execution_started && row.last_node_id.is_none()
+}
+
+fn recovery_view(row: store::RecoveryRow) -> RecoveryCase {
+    let safe = retry_safe(&row);
+    let detail = row.failure_detail.as_deref().and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+    let diagnostic = detail.as_ref().and_then(|value| value["diagnostic"].as_str()).map(str::to_owned);
+    let failure_reason = detail.as_ref().and_then(|value| value["error"].as_str()).map(str::to_owned).unwrap_or(row.error);
+    RecoveryCase {
+        run_id: row.run_id, case_reference: row.reference, flow_id: row.flow_id,
+        case_status: row.case_status, run_status: row.run_status, failure_reason, diagnostic,
+        event_count: row.event_count, updated_at: row.updated_at, intake_status: row.intake_status,
+        last_node_id: row.last_node_id, retry_safe: safe,
+    }
+}
+
+fn valid_event_chain(rows: &[store::EventRow]) -> bool {
+    if rows.first().is_none_or(|row| row.kind != "case_submitted") { return false; }
+    let mut previous = "";
+    for (index, row) in rows.iter().enumerate() {
+        if row.seq != index as i64 || row.prev_hash != previous
+            || row.hash != event_hash(previous, row.seq, &row.kind, row.node_id.as_deref(), &row.detail) {
+            return false;
+        }
+        previous = &row.hash;
+    }
+    true
+}
+
+fn audit_view(run_id: &str, rows: Vec<store::EventRow>) -> AuditView {
+    let chain_valid = valid_event_chain(&rows);
+    let events = rows.into_iter().map(|row| AuditEvent {
+        seq: row.seq, kind: row.kind, node_id: row.node_id,
+        detail: serde_json::from_str(&row.detail).unwrap_or(serde_json::Value::Null),
+        hash: row.hash, prev_hash: row.prev_hash, created_at: row.created_at,
+    }).collect();
+    AuditView { run_id: run_id.into(), chain_valid, events }
 }
 
 // --- the core ---------------------------------------------------------------------
@@ -762,8 +842,8 @@ impl Core {
             (job, run)
         };
         let result = self.execute_intake(&job, &run);
-        if result.is_err() {
-            self.fail_intake(&run, "failed", "Processing failed; staff review is required before retry.")?;
+        if let Err(error) = &result {
+            self.fail_intake(&run, "failed", "Processing failed; staff review is required before retry.", Some(&format!("{error:?}")))?;
         }
         result.map(|()| true)
     }
@@ -771,8 +851,18 @@ impl Core {
     fn execute_intake(&self, job: &store::IntakeJob, run: &store::RunRow) -> CoreResult<()> {
         let ctx: RunContext = serde_json::from_str(&job.context)?;
         let payload: BTreeMap<String, Value> = serde_json::from_str(&run.vars)?;
-        let mut engine = FlowRun::new(self.pinned_flow(run)?);
+        let flow = self.pinned_flow(run)?;
         let mut effects = ServerEffects::new(&self.backends);
+        for node in &flow.nodes {
+            if node.kind == "agent" {
+                effects.validate_agent_backend(node.agent_ref.as_deref()).map_err(CoreError::BadRequest)?;
+            }
+        }
+        let mut engine = FlowRun::new(flow);
+        // Commit the conservative boundary before any engine work or external call.
+        if !store::mark_intake_execution_started(&self.lock(), &run.id)? {
+            return Err(CoreError::Conflict("intake is no longer running".into()));
+        }
         engine.start(&mut effects, Some(&ctx), &run.entry_node_id, &payload);
         let mut guard = self.lock();
         let tx = guard.transaction()?;
@@ -789,7 +879,7 @@ impl Core {
         Ok(())
     }
 
-    fn fail_intake(&self, run: &store::RunRow, status: &str, message: &str) -> CoreResult<()> {
+    fn fail_intake(&self, run: &store::RunRow, status: &str, message: &str, diagnostic: Option<&str>) -> CoreResult<()> {
         let mut guard = self.lock();
         let tx = guard.transaction()?;
         if !store::finish_intake(&tx, &run.id, status)? { return Ok(()) }
@@ -797,7 +887,7 @@ impl Core {
             run_id: run.id.clone(), seq: run.event_count,
             prev: store::last_event_hash(&tx, &run.id)?.unwrap_or_default(),
         };
-        writer.append(&tx, "run_failed", None, serde_json::json!({ "error": message }))?;
+        writer.append(&tx, "run_failed", None, serde_json::json!({ "error": message, "diagnostic": diagnostic }))?;
         store::save_run_state(&tx, &run.id, &store::RunState {
             status: "error", current_node: None, vars_json: &run.vars,
             result: "", error: message, event_count: writer.seq,
@@ -1038,7 +1128,7 @@ impl Core {
         for id in interrupted {
             let run = store::get_run(&self.lock(), &id)?
                 .ok_or_else(|| CoreError::Internal("intake run missing".into()))?;
-            self.fail_intake(&run, "interrupted", "Processing was interrupted; staff review is required before retry.")?;
+            self.fail_intake(&run, "interrupted", "Processing was interrupted; staff review is required before retry.", None)?;
             recovered += 1;
         }
         let orphans = store::orphaned_resolutions(&self.lock())?;
@@ -1073,7 +1163,7 @@ impl Core {
             .ok_or_else(|| CoreError::Internal(format!("case {reference:?} has no run")))?;
         let vars: BTreeMap<String, Value> = serde_json::from_str(&run.vars)?;
         let outcome = match vars.get("outcome") {
-            Some(Value::Str(s)) => Some(s.clone()),
+            Some(Value::Str(s)) if case.status != "closed" && case.status != "cancelled" => Some(s.clone()),
             _ => None,
         };
         let pending = store::open_task_for_case(&guard, &case.id)?
@@ -1112,38 +1202,94 @@ impl Core {
         task_view(&guard, task)
     }
 
+    pub fn recovery_cases(&self, offset: u32, limit: u32) -> CoreResult<Vec<RecoveryCase>> {
+        if limit == 0 || limit > 100 {
+            return Err(CoreError::BadRequest("limit must be between 1 and 100".into()));
+        }
+        Ok(store::recovery_cases(&self.lock(), offset, limit)?.into_iter().map(recovery_view).collect())
+    }
+
+    pub fn recovery_detail(&self, run_id: &str) -> CoreResult<RecoveryDetail> {
+        let guard = self.lock();
+        let row = store::recovery_case(&guard, run_id)?
+            .ok_or_else(|| CoreError::NotFound("run not found".into()))?;
+        let mut audit = audit_view(run_id, store::list_events(&guard, run_id)?);
+        audit.chain_valid &= row.event_count == audit.events.len() as i64;
+        let documents = store::documents_for_case(&guard, &row.case_id)?.into_iter().map(document_view).collect();
+        Ok(RecoveryDetail { case: recovery_view(row), audit, documents })
+    }
+
+    pub fn decide_recovery(&self, run_id: &str, decision: RecoveryDecision, actor: serde_json::Value) -> CoreResult<CaseView> {
+        let note = decision.note.trim();
+        let evidence = decision.evidence.as_deref().map(str::trim).filter(|value| !value.is_empty());
+        if note.is_empty() || note.len() > 4000 || evidence.is_some_and(|value| value.len() > 2000) {
+            return Err(CoreError::BadRequest("a reason is required (maximum 4000 bytes); evidence is limited to 2000 bytes".into()));
+        }
+        if decision.action == RecoveryAction::CloseExternal && evidence.is_none() {
+            return Err(CoreError::BadRequest("external closure requires a reconciliation reference".into()));
+        }
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let row = store::recovery_case(&tx, run_id)?
+            .ok_or_else(|| CoreError::NotFound("run not found".into()))?;
+        if row.case_status != "failed" || row.run_status != "error" || row.event_count != decision.expected_event_count {
+            return Err(CoreError::Conflict("case changed or is not failed; reload before deciding".into()));
+        }
+        let run = store::get_run(&tx, run_id)?.ok_or_else(|| CoreError::NotFound("run not found".into()))?;
+        let events = store::list_events(&tx, run_id)?;
+        if !valid_event_chain(&events) || events.len() as i64 != row.event_count {
+            return Err(CoreError::Conflict("audit chain is inconsistent; recovery is blocked".into()));
+        }
+        let (case_status, run_status, vars, result, error) = match decision.action {
+            RecoveryAction::Retry => {
+                if !retry_safe(&row) {
+                    return Err(CoreError::Conflict("execution may have started; retry requires effect reconciliation and is blocked".into()));
+                }
+                if store::pending_intake_count(&tx)? >= i64::from(self.intake_queue_limit) {
+                    return Err(CoreError::Unavailable("submission queue is full; retry later".into()));
+                }
+                let submitted: serde_json::Value = serde_json::from_str(&events[0].detail)?;
+                let payload: BTreeMap<String, Value> = serde_json::from_value(submitted["payload"].clone())?;
+                if !store::requeue_unstarted_intake(&tx, run_id)? {
+                    return Err(CoreError::Conflict("intake is no longer retryable".into()));
+                }
+                ("queued", "queued", serde_json::to_string(&payload)?, String::new(), String::new())
+            }
+            RecoveryAction::RecordReview => ("failed", "error", run.vars.clone(), run.result.clone(), run.error.clone()),
+            RecoveryAction::CloseExternal => ("closed", "closed", run.vars.clone(), String::new(), String::new()),
+            RecoveryAction::Cancel => ("cancelled", "cancelled", run.vars.clone(), String::new(), String::new()),
+        };
+        let mut writer = EventWriter {
+            run_id: run_id.into(), seq: row.event_count,
+            prev: events.last().map(|event| event.hash.clone()).unwrap_or_default(),
+        };
+        writer.append(&tx, "recovery_decision", None, serde_json::json!({
+            "action": decision.action, "actor": actor, "note": note, "evidence": evidence,
+            "previousEventCount": row.event_count, "previousCaseStatus": row.case_status,
+            "previousIntakeStatus": row.intake_status,
+            "retryBasis": if decision.action == RecoveryAction::Retry { Some("execution_not_started") } else { None },
+        }))?;
+        store::save_run_state(&tx, run_id, &store::RunState {
+            status: run_status, current_node: if decision.action == RecoveryAction::Retry { Some(&run.entry_node_id) } else { None },
+            vars_json: &vars, result: &result, error: &error, event_count: writer.seq,
+        })?;
+        store::set_case_status(&tx, &run.case_id, case_status)?;
+        if matches!(decision.action, RecoveryAction::Cancel | RecoveryAction::CloseExternal) {
+            store::cancel_pending_notifications(&tx, &run.case_id)?;
+        }
+        tx.commit()?;
+        drop(guard);
+        self.case_by_reference(&row.reference)
+    }
+
     /// The full event chain for a run, with the hash chain re-verified.
     pub fn audit(&self, run_id: &str) -> CoreResult<AuditView> {
         let guard = self.lock();
-        if store::get_run(&guard, run_id)?.is_none() {
-            return Err(CoreError::NotFound(format!("run {run_id:?} not found")));
-        }
-        let rows = store::list_events(&guard, run_id)?;
-        let mut prev = String::new();
-        let mut chain_valid = true;
-        let mut events = Vec::with_capacity(rows.len());
-        for row in rows {
-            let recomputed =
-                event_hash(&prev, row.seq, &row.kind, row.node_id.as_deref(), &row.detail);
-            if row.prev_hash != prev || row.hash != recomputed {
-                chain_valid = false;
-            }
-            prev = row.hash.clone();
-            events.push(AuditEvent {
-                seq: row.seq,
-                kind: row.kind,
-                node_id: row.node_id,
-                detail: serde_json::from_str(&row.detail).unwrap_or(serde_json::Value::Null),
-                hash: row.hash,
-                prev_hash: row.prev_hash,
-                created_at: row.created_at,
-            });
-        }
-        Ok(AuditView {
-            run_id: run_id.to_string(),
-            chain_valid,
-            events,
-        })
+        let run = store::get_run(&guard, run_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("run {run_id:?} not found")))?;
+        let mut view = audit_view(run_id, store::list_events(&guard, run_id)?);
+        view.chain_valid &= run.event_count == view.events.len() as i64;
+        Ok(view)
     }
 }
 

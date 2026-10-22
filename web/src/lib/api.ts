@@ -188,6 +188,46 @@ export const logout = (token: string) =>
 
 export const me = (token: string) => request<MeView>("/api/auth/me", {}, token);
 
+export interface RecoveryCase {
+  runId: string;
+  caseReference: string;
+  flowId: string;
+  caseStatus: string;
+  runStatus: string;
+  failureReason: string;
+  diagnostic: string | null;
+  eventCount: number;
+  updatedAt: string;
+  intakeStatus: string | null;
+  lastNodeId: string | null;
+  retrySafe: boolean;
+}
+
+export interface RecoveryDetail {
+  case: RecoveryCase;
+  audit: AuditView;
+  documents: DocumentView[];
+}
+
+export type RecoveryAction = "retry" | "record_review" | "close_external" | "cancel";
+export interface RecoveryDecision {
+  action: RecoveryAction;
+  expectedEventCount: number;
+  note: string;
+  evidence?: string;
+}
+
+export const listRecovery = (offset: number, token: string) =>
+  request<RecoveryCase[]>(`/api/recovery?offset=${offset}&limit=50`, {}, token);
+
+export const recoveryDetail = (runId: string, token: string) =>
+  request<RecoveryDetail>(`/api/recovery/${encodeURIComponent(runId)}`, {}, token);
+
+export const decideRecovery = (runId: string, decision: RecoveryDecision, token: string) =>
+  request<CaseView>(`/api/recovery/${encodeURIComponent(runId)}`, {
+    method: "POST", body: JSON.stringify(decision),
+  }, token);
+
 export const listTasks = (status: string, token: string) =>
   request<TaskView[]>(`/api/tasks?status=${status}`, {}, token);
 

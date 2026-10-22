@@ -88,6 +88,30 @@ actual result, resulting external record, notification outcome, and reviewer
 sign-off. Mark fixtures, static model replies, and simulated connectors visibly.
 Current tests do not establish these three institutional workflows end to end.
 
+## Failed-case recovery (current runtime)
+
+Run one server process per SQLite database. At startup, claimed initial intake
+is retained as failed for review; queued work is processed normally. In the
+staff inbox, an admin opens **Failed cases and recovery** to inspect the failure,
+recorded steps, documents, and hash-chained audit.
+
+- Retry only when the persisted execution marker proves engine execution never
+  started. Fix backend configuration first and restart to reload it. Retry uses
+  the same case, receipt, attachments, pinned flow, and submission context.
+- If execution may have started (including legacy jobs without the marker),
+  inspect the authoritative systems and record review notes. Automated replay
+  is blocked even when no step result was committed.
+- External closure requires a reconciliation reference; it records the staff
+  decision without issuing a document or approving the case. Cancellation ends
+  automated processing; neither action reverses external effects or recalls
+  notifications already dispatched. Pending notifications are cancelled.
+- Every decision requires a reason and the current event count. A stale view or
+  inconsistent audit chain blocks changes; refresh after a conflict.
+
+This recovery boundary covers initial intake. It does not establish exactly-once
+external issuance, notification delivery, or crash-safe replay of later human
+resolution/timer segments. Those require connector-specific reconciliation.
+
 ## Integration decision sheet (blocks #3)
 
 Before selecting or coding a live adapter, obtain:

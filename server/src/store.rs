@@ -135,7 +135,8 @@ CREATE TABLE IF NOT EXISTS intake_jobs (
   context       TEXT NOT NULL,
   status        TEXT NOT NULL DEFAULT 'queued',
   created_at    TEXT NOT NULL DEFAULT (datetime('now')),
-  claimed_at    TEXT
+  claimed_at    TEXT,
+  execution_started INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_intake_jobs_status ON intake_jobs(status);
 ";
@@ -154,6 +155,14 @@ pub fn open(path: &str) -> Result<Connection> {
     ] {
         let _ = conn.execute(ddl, []);
     }
+    let has_marker: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('intake_jobs') WHERE name = 'execution_started'",
+        [], |row| row.get(0),
+    )?;
+    if has_marker == 0 {
+        // Older jobs have no proof that execution never started: fail closed.
+        conn.execute("ALTER TABLE intake_jobs ADD COLUMN execution_started INTEGER NOT NULL DEFAULT 1", [])?;
+    }
     Ok(conn)
 }
 
@@ -169,8 +178,8 @@ pub struct NewIntake<'a> {
 
 pub fn enqueue_intake(conn: &Connection, job: &NewIntake<'_>) -> Result<()> {
     conn.execute(
-        "INSERT INTO intake_jobs (run_id, key_hash, request_hash, receipt, context)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO intake_jobs (run_id, key_hash, request_hash, receipt, context, execution_started)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0)",
         params![job.run_id, job.key_hash, job.request_hash, job.receipt, job.context],
     )?;
     Ok(())
@@ -215,6 +224,68 @@ pub fn running_intakes(conn: &Connection) -> Result<Vec<String>> {
     let mut statement = conn.prepare("SELECT run_id FROM intake_jobs WHERE status = 'running'")?;
     let rows = statement.query_map([], |row| row.get(0))?;
     rows.collect()
+}
+
+pub fn mark_intake_execution_started(conn: &Connection, run_id: &str) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE intake_jobs SET execution_started = 1 WHERE run_id = ?1 AND status = 'running'",
+        params![run_id],
+    )? == 1)
+}
+
+pub fn requeue_unstarted_intake(conn: &Connection, run_id: &str) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE intake_jobs SET status = 'queued', claimed_at = NULL
+         WHERE run_id = ?1 AND status IN ('failed', 'interrupted') AND execution_started = 0",
+        params![run_id],
+    )? == 1)
+}
+
+pub fn cancel_pending_notifications(conn: &Connection, case_id: &str) -> Result<()> {
+    conn.execute("UPDATE notifications SET status = 'cancelled' WHERE case_id = ?1 AND status = 'pending'", params![case_id])?;
+    Ok(())
+}
+
+pub struct RecoveryRow {
+    pub run_id: String,
+    pub case_id: String,
+    pub reference: String,
+    pub flow_id: String,
+    pub case_status: String,
+    pub run_status: String,
+    pub error: String,
+    pub event_count: i64,
+    pub updated_at: String,
+    pub intake_status: Option<String>,
+    pub execution_started: bool,
+    pub last_node_id: Option<String>,
+    pub failure_detail: Option<String>,
+}
+
+const RECOVERY_SELECT: &str = "SELECT r.id, c.id, c.reference_no, r.flow_id, c.status,
+    r.status, r.error, r.event_count, c.updated_at, j.status, COALESCE(j.execution_started, 1),
+    (SELECT node_id FROM run_events WHERE run_id = r.id AND kind = 'step' ORDER BY seq DESC LIMIT 1),
+    (SELECT detail FROM run_events WHERE run_id = r.id AND kind = 'run_failed' ORDER BY seq DESC LIMIT 1)
+    FROM runs r JOIN cases c ON c.id = r.case_id LEFT JOIN intake_jobs j ON j.run_id = r.id";
+
+fn recovery_from_row(row: &rusqlite::Row) -> Result<RecoveryRow> {
+    Ok(RecoveryRow {
+        run_id: row.get(0)?, case_id: row.get(1)?, reference: row.get(2)?, flow_id: row.get(3)?,
+        case_status: row.get(4)?, run_status: row.get(5)?, error: row.get(6)?, event_count: row.get(7)?,
+        updated_at: row.get(8)?, intake_status: row.get(9)?, execution_started: row.get(10)?,
+        last_node_id: row.get(11)?, failure_detail: row.get(12)?,
+    })
+}
+
+pub fn recovery_cases(conn: &Connection, offset: u32, limit: u32) -> Result<Vec<RecoveryRow>> {
+    let mut statement = conn.prepare(&format!("{RECOVERY_SELECT}
+        WHERE c.status = 'failed' AND r.status = 'error' ORDER BY c.updated_at, r.id LIMIT ?1 OFFSET ?2"))?;
+    let rows = statement.query_map(params![limit, offset], recovery_from_row)?;
+    rows.collect()
+}
+
+pub fn recovery_case(conn: &Connection, run_id: &str) -> Result<Option<RecoveryRow>> {
+    conn.query_row(&format!("{RECOVERY_SELECT} WHERE r.id = ?1"), params![run_id], recovery_from_row).optional()
 }
 
 // --- flows / channels ---------------------------------------------------------

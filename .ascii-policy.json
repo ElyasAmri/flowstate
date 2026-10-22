@@ -1,5 +1,0 @@
-{
-  "exclude": {
-    "web/src/lib/i18n.svelte.ts": "Arabic/English UI localization catalog intentionally contains readable native-language text."
-  }
-}
