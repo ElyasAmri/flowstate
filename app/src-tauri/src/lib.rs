@@ -1,5 +1,7 @@
 mod commands;
 use commands::{channels, flows, run};
+#[cfg(target_os = "windows")]
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -19,6 +21,11 @@ pub fn run() {
         )
         .plugin(tauri_plugin_opener::init())
         .setup(|_app| {
+            #[cfg(target_os = "windows")]
+            _app.get_webview_window("main")
+                .expect("main window")
+                .set_decorations(false)?;
+
             // Dev builds advertise in the launch main worktree. The first
             // Maestro tauri call claims the app and opens the owner's bridge.
             // Release builds omit this remote-control surface.

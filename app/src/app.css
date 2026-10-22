@@ -45,7 +45,15 @@ textarea:focus-visible, summary:focus-visible, a:focus-visible {
   outline-offset: 3px;
 }
 
-.app-shell { display: flex; height: 100%; }
+.window-shell { display: flex; flex-direction: column; height: 100%; }
+.window-titlebar { display: flex; height: 32px; flex-shrink: 0; background: var(--color-panel); border-bottom: 1px solid var(--color-border); }
+.window-drag-region { flex: 1; min-width: 0; user-select: none; }
+.window-controls { display: flex; }
+.window-controls button { display: flex; align-items: center; justify-content: center; width: 44px; color: #a1a1aa; }
+.window-controls button:hover { background: #29292f; color: #fafafa; }
+.window-controls button:focus-visible { outline-offset: -2px; }
+.window-controls .window-close:hover { background: #dc2626; color: white; }
+.app-shell { display: flex; flex: 1; min-height: 0; }
 .library-page { padding: 32px clamp(24px, 4vw, 56px); }
 .sidebar { width: 192px; flex-shrink: 0; padding: 24px 12px; background: var(--color-panel); border-right: 1px solid var(--color-border); }
 .brand { padding: 0 12px 28px; font-size: 24px; font-weight: 600; letter-spacing: -.04em; }
