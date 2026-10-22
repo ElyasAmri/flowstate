@@ -23,12 +23,12 @@
   const showSidebar = $derived(route.name !== "flow");
 </script>
 
-<div class="flex h-full">
+<div class="app-shell">
   {#if showSidebar}
     <Sidebar {current} onnavigate={(name) => (route = { name })} />
   {/if}
 
-  <main class="min-h-0 flex-1 overflow-auto {route.name === 'flow' ? '' : 'p-6'}">
+  <main class="min-h-0 min-w-0 flex-1 overflow-auto {route.name === 'flow' ? '' : 'library-page'}">
     {#if route.name === "flows"}
       <FlowsList onopen={(id) => (route = { name: "flow", id })} />
     {:else}

@@ -395,9 +395,9 @@
 
 <div
   bind:this={canvasEl}
-  class="relative h-full w-full overflow-hidden bg-zinc-50 dark:bg-zinc-900/40"
+  class="relative h-full w-full overflow-hidden bg-bg"
   style="
-    background-image: radial-gradient(circle, rgb(0 0 0 / 0.08) 1px, transparent 1px);
+    background-image: radial-gradient(circle, #3f3f46 1px, transparent 1px);
     background-size: {24 * viewport.zoom}px {24 * viewport.zoom}px;
     background-position: {viewport.pan.x}px {viewport.pan.y}px;
     cursor: {interaction.kind === 'panning' ? 'grabbing' : 'default'};

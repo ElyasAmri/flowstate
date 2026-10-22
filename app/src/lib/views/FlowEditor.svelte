@@ -299,7 +299,7 @@
 </script>
 
 <div class="flex h-full flex-col">
-  <header class="flex items-baseline justify-between border-b border-black/10 px-4 py-2 dark:border-white/10">
+  <header class="editor-toolbar flex items-baseline justify-between">
     <div class="flex items-baseline gap-2">
       <button
         type="button"

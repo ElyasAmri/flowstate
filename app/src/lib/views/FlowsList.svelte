@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import geistLicense from "@fontsource-variable/geist/LICENSE?raw";
+  import geistMonoLicense from "@fontsource-variable/geist-mono/LICENSE?raw";
   import { tryInvoke } from "../flow/tauri";
   import {
     blankFlow,
@@ -93,17 +95,17 @@
   }
 </script>
 
-<div class="mx-auto max-w-4xl space-y-6" data-testid="flows-list">
-  <div class="flex items-center justify-between">
+<div class="mx-auto max-w-[1040px] space-y-6" data-testid="flows-list">
+  <div class="flex flex-wrap items-center justify-between gap-4">
     <div>
-      <h1 class="text-2xl font-semibold">Flows</h1>
-      <p class="text-sm text-zinc-500 dark:text-zinc-400">
+      <h1 class="text-2xl font-semibold tracking-tight">Flows</h1>
+      <p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
         Choose a flow to edit, or create a new one.
       </p>
     </div>
     <button
       type="button"
-      class="rounded-lg bg-zinc-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-black"
+      class="button-primary"
       data-testid="new-flow"
       disabled={creating}
       onclick={newFlow}>{creating ? "Creating…" : "New flow"}</button
@@ -125,7 +127,7 @@
       {#each flows as flow (flow.id)}
         <button
           type="button"
-          class="flex flex-col items-start gap-2 rounded-xl border border-black/10 p-4 text-left transition hover:-translate-y-0.5 hover:shadow-md dark:border-white/10"
+          class="flow-card flex flex-col items-start gap-2 p-5 text-left"
           data-testid="flow-card"
           data-flow-id={flow.id}
           onclick={() => onopen(flow.id)}
@@ -135,7 +137,7 @@
           </span>
           <span class="font-mono text-[11px] text-zinc-400">{flow.id}</span>
           <span
-            class="mt-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+            class="mt-1 rounded-md bg-zinc-800 px-2 py-1 text-xs text-zinc-300"
           >
             {flow.node_count} nodes
           </span>
@@ -149,4 +151,11 @@
       </p>
     {/if}
   {/if}
+  <details class="text-xs text-zinc-400">
+    <summary class="w-fit">Font licenses</summary>
+    <div class="mt-3 max-h-64 overflow-auto rounded-lg border border-border p-4">
+      <pre class="whitespace-pre-wrap break-words font-mono">{geistLicense}</pre>
+      <pre class="mt-4 whitespace-pre-wrap break-words font-mono">{geistMonoLicense}</pre>
+    </div>
+  </details>
 </div>

@@ -9,7 +9,7 @@
   let { onadd }: Props = $props();
 </script>
 
-<aside class="w-48 shrink-0 space-y-2 border-r border-black/10 p-3 dark:border-white/10">
+<aside class="editor-panel w-48 shrink-0 space-y-3 overflow-auto border-r p-3">
   <h2 class="text-xs font-semibold uppercase tracking-wide text-zinc-500">Add node</h2>
   <div class="space-y-1.5">
     {#each NODE_KINDS as meta (meta.kind)}
@@ -17,8 +17,7 @@
         type="button"
         data-flow-kind={meta.kind}
         onclick={() => onadd(meta.kind)}
-        class="flex w-full items-start gap-2 rounded-md border border-black/10 px-2.5 py-1.5 text-left text-sm
-          hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/5"
+        class="palette-item flex w-full items-start gap-3 text-left text-sm"
         title={meta.blurb}
       >
         <svg

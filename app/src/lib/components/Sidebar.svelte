@@ -18,24 +18,24 @@
 </script>
 
 <nav
-  class="flex w-52 shrink-0 flex-col gap-1 border-r border-black/10 bg-zinc-50 p-3 dark:border-white/10 dark:bg-zinc-900/40"
+  class="sidebar"
   data-testid="sidebar"
 >
-  <div class="mb-3 px-2 py-1">
-    <span class="text-lg font-semibold tracking-tight">Flowstate</span>
-  </div>
+  <div class="brand">Flowstate</div>
 
   {#each items as item (item.name)}
     <button
       type="button"
-      class="rounded-lg px-3 py-2 text-left text-sm font-medium transition
-        {current === item.name
-        ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-black'
-        : 'text-zinc-600 hover:bg-black/5 dark:text-zinc-300 dark:hover:bg-white/10'}"
+      class="nav-item"
       data-nav={item.name}
       aria-current={current === item.name ? "page" : undefined}
       onclick={() => onnavigate(item.name)}
     >
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+        <rect x="3" y="3" width="6" height="6" rx="1.5" />
+        <rect x="15" y="15" width="6" height="6" rx="1.5" />
+        <path d="M6 9v9h9M9 6h9v9" />
+      </svg>
       {item.label}
     </button>
   {/each}

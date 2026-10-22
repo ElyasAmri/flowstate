@@ -1,16 +1,24 @@
 @import "tailwindcss";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
 
-:root {
-  color-scheme: light dark;
+/* Vi's neutral desktop theme; semantic node colors remain distinct. */
+@custom-variant dark (&:where(:root, :root *));
+
+@theme {
+  --font-sans: "Geist Variable", "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+  --color-bg: #18181b;
+  --color-panel: #141416;
+  --color-border: #2b2b30;
+  --color-accent: #a5b4fc;
+  --color-zinc-950: #141416;
+  --color-zinc-900: #18181b;
+  --color-zinc-500: #a1a1aa;
 }
 
-/* Make native controls (the <select> dropdown popup, scrollbars, etc.) follow
-   the dark theme. With only `light dark` the UA renders the select popup as a
-   stark white box in dark mode; forcing `dark` here matches the app's chrome. */
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-  }
+:root {
+  color-scheme: dark;
 }
 
 html,
@@ -21,14 +29,47 @@ body,
 
 body {
   margin: 0;
-  font-family:
-    ui-sans-serif,
-    system-ui,
-    -apple-system,
-    "Segoe UI",
-    Roboto,
-    Arial,
-    sans-serif;
+  background: var(--color-bg);
+  color: #f4f4f5;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+button:not(:disabled), summary { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+button, input, select, textarea { accent-color: var(--color-accent); }
+button:focus-visible, input:focus-visible, select:focus-visible,
+textarea:focus-visible, summary:focus-visible, a:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+}
+
+.app-shell { display: flex; height: 100%; }
+.library-page { padding: 32px clamp(24px, 4vw, 56px); }
+.sidebar { width: 192px; flex-shrink: 0; padding: 24px 12px; background: var(--color-panel); border-right: 1px solid var(--color-border); }
+.brand { padding: 0 12px 28px; font-size: 24px; font-weight: 600; letter-spacing: -.04em; }
+.nav-item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 10px 12px; border-radius: 8px; color: #a1a1aa; text-align: left; font-weight: 500; }
+.nav-item:hover { background: #202024; color: #f4f4f5; }
+.nav-item[aria-current="page"] { background: #29292f; color: #fafafa; }
+.button-primary { min-height: 36px; padding: 8px 12px; border-radius: 8px; background: #ededf0; color: #18181b; font-size: 14px; font-weight: 500; }
+.button-primary:hover:not(:disabled) { background: white; }
+.button-primary:disabled { opacity: .45; }
+.flow-card { background: var(--color-panel); border: 1px solid var(--color-border); border-radius: 8px; transition: background .15s, border-color .15s; }
+.flow-card:hover { background: #202024; border-color: #52525b; }
+.editor-toolbar { min-height: 56px; flex-wrap: wrap; gap: 12px; background: var(--color-panel); border-bottom: 1px solid var(--color-border); padding: 12px 16px; }
+.editor-panel { background: var(--color-panel); border-color: var(--color-border); }
+.editor-panel :is(input, select, textarea) { background: #202024; border-color: var(--color-border); border-radius: 8px; }
+.editor-panel :is(input, select, textarea):hover:not(:disabled) { border-color: #52525b; }
+.palette-item { min-height: 40px; border-radius: 8px; padding: 10px 12px; }
+.palette-item:hover { background: #202024; }
+
+@media (max-width: 700px) {
+  .app-shell { flex-direction: column; }
+  .sidebar { display: flex; align-items: center; gap: 20px; width: 100%; padding: 12px 16px; border-right: 0; border-bottom: 1px solid var(--color-border); }
+  .brand { padding: 0; font-size: 20px; }
+  .nav-item { width: auto; }
+  .library-page { padding: 24px 16px; }
 }
 
 /** Animated edge (stroke-dasharray marching dashes) for active-edge highlight. */

@@ -81,7 +81,7 @@
 </script>
 
 <aside
-  class="w-72 shrink-0 space-y-4 overflow-auto border-l border-black/10 p-3 dark:border-white/10"
+  class="editor-panel w-72 shrink-0 space-y-4 overflow-auto border-l p-4"
 >
   {#if node}
     <div class="space-y-3">
