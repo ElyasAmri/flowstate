@@ -21,6 +21,9 @@ the override; remove it once WebdriverIO selects the fixed manager itself.
 
 ## Prereqs
 
+WebdriverIO 10 requires Node.js 22.19.0 or later for installation and the
+`test:driver` compatibility check. The native E2E script runs under Bun.
+
 1. **tauri-driver** — `cargo install tauri-driver`. Resolved from
    `~/.cargo/bin` by default; override with `TAURI_DRIVER_PATH`.
 2. **msedgedriver** (Windows) whose **major version matches** the installed
