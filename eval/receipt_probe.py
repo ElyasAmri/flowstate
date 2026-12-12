@@ -40,7 +40,7 @@ def probes():
     yield "vendor alias", dict(merchant="qatar clinic"), dict(merchant=EXAMPLES["clinic"])
 
 
-def run():
+def run(prepare=None):
     # Isolate registry and duplicate state without modifying local files or imports.
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -53,6 +53,11 @@ def run():
                 fields = dict(BASE, lang=lang, **patch)
                 if fields["confidence"] == "omit":
                     del fields["confidence"]
+                if prepare is not None:
+                    fields = prepare(fields)
+                    if fields is None:
+                        pair.append("ESCALATE_VALIDATION")
+                        continue
                 payload = base64.b64encode(json.dumps(fields, ensure_ascii=False).encode()).decode()
                 proc = subprocess.run([sys.executable, "-E", str(root / "policy_infer.py"), payload],
                                       env=env, text=True, capture_output=True, timeout=10)

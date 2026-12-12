@@ -26,6 +26,23 @@ All 25 control pairs agreed, including three shared error pairs. Of six represen
 
 The date window included day 90 and excluded day 91. Totals of 950 and 1050 went to review; 949.99 passed and 1050.01 exceeded the cap. Confidence 0.69 triggered review and 0.70 passed. Shared errors were February 30, a slash-formatted date and null confidence. The bridge accepted zero, negative one and the string `NaN` as totals. Missing confidence and 1.2 passed. So did an empty item object, an unknown category, and electronics combined with an unknown category. These describe the demonstration, not ministry rules. The exercise stops at stdout and does not establish what the desktop runtime does after an exception.
 
+## Shadow validation comparison
+
+Run `python eval/receipt_candidate.py` from the root. The same 62 inputs run twice. In the second arm a research-only intake check either proposes review or passes a normalized copy through the original bridge. No changes to the application or historical scoring. The proposed review label is local to this experiment and does not confirm delivery.
+
+| Original output | Approve after | Reject after | Review after | Error after |
+| --- | ---: | ---: | ---: | ---: |
+| Approved | 13 | 1 | 16 | 0 |
+| Rejected | 0 | 9 | 4 | 0 |
+| Review | 0 | 0 | 9 | 0 |
+| Process error | 2 | 0 | 8 | 0 |
+
+**Cost:** 37 proposed reviews versus 9 originally. Of the 28 additions, 16 replace questionable approvals, 8 catch previously unhandled inputs and 4 replace missing-field denials (null amount or empty basket). This last change deliberately treats absent extraction as unresolved until someone checks the source. It would require policy sign-off. All 31 unchanged outputs retained their exact reason, including the amount, window and confidence boundary controls. The deliberately enriched cases cannot predict staffing.
+
+**Changes requiring particular scrutiny:** two new approvals after Arabic digit and decimal normalization, and one new rejection for the Arabic electronics label. Each now matches its English counterpart. The vendor alias remains unresolved. Require evidence checks on all three automatic changes before any live use. A mistranslated item could still trigger a wrongful denial.
+
+The experiment accepts positive amounts with up to nine integer and two fractional digits, no grouping, and exact calendar dates in YYYY-MM-DD format. It converts Arabic-Indic digits and the Arabic decimal separator. Zero, refunds, grouping and wider amounts need explicit rules. It requires numeric confidence in [0,1] and recognizes only policy categories plus one experimental electronics alias. A single unresolved item sends the entire claim for review. These are prototype assumptions. There is no independent holdout, duplicate ledger, recognition test or protection against plausible but wrong values. Next, evaluate on unseen bilingual cases with independently adjudicated labels, including competing vendor aliases and duplicate claims.
+
 ## Priority for a shadow trial
 
 1. Require a valid category on every line before eligibility. Verify the extraction taxonomy with bilingual reviewers. Map only approved aliases; retain the source text. Send any unmapped item for review, including in mixed baskets. The current category checks at eval/policy.py:130 can fall through when neither a known mixed basket nor an all-ineligible basket is detected.
