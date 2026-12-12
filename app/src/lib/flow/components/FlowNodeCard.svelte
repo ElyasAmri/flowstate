@@ -48,9 +48,9 @@
 <!-- The whole card is a connection drop target: releasing a drag anywhere on it
      completes the edge to this node (handled via pointer-up bubbling from here). -->
 <div
-  class="group absolute select-none overflow-hidden rounded-t-xl border border-zinc-200 bg-white shadow-sm transition-shadow duration-150 dark:border-zinc-700 dark:bg-zinc-800
+  class="group absolute select-none overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-sm transition-shadow duration-150 dark:border-zinc-700 dark:bg-zinc-800
     {selected
-      ? 'ring-2 ring-zinc-900 dark:ring-zinc-100'
+      ? 'ring-2 ring-accent'
       : active
         ? 'animate-pulse-ring ring-2 ring-emerald-500'
         : 'hover:shadow-md hover:ring-1 hover:ring-zinc-300 dark:hover:ring-zinc-600'}"
@@ -58,7 +58,7 @@
   onpointerup={(e) => onportup(node, e)}
 >
   <!-- Bottom accent bar: the node's color in the 4-color scheme (calm, thin). -->
-  <div class="absolute inset-x-0 bottom-0 h-1 {colors.accent}"></div>
+  <div class="absolute inset-x-0 bottom-0 h-0.5 {colors.accent}"></div>
 
   <!-- Card body: drag handle. Two columns: kind (icon + type) | name + desc. -->
   <div
@@ -68,14 +68,13 @@
     onpointerdown={(e) => onbodydown(node, e)}
     ondblclick={(e) => onbodydblclick(node, e)}
   >
-    <!-- Left column: neutral kind/binding icon with the type label beneath.
-         Color lives only in the bottom accent bar -- the icon and text stay neutral. -->
+    <!-- Keep the kind visible even when a step has a custom name. -->
     <div
       class="flex w-24 shrink-0 flex-col items-center justify-center gap-1 pl-2 pr-1 text-zinc-500 dark:text-zinc-400"
     >
       <svg
         viewBox="0 0 24 24"
-        class="h-6 w-6"
+        class="size-9 rounded-xl bg-current/10 p-2 {colors.icon}"
         fill="none"
         stroke="currentColor"
         stroke-width="2"
@@ -100,7 +99,7 @@
           {annotation}
         </span>
       {/if}
-      <span class="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
+      <span class="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100">
         {node.label}
       </span>
       {#if node.description}

@@ -146,14 +146,10 @@
     error: "Save failed",
   };
 
-  // Where the next palette-added node lands (cascaded so they don't stack).
-  let dropX = $state(360);
-  let dropY = $state(80);
+  let canvas: ReturnType<typeof FlowCanvas>;
 
   function handleAdd(kind: NodeKind) {
-    editor.addNode(kind, { x: dropX, y: dropY });
-    dropY += 24;
-    dropX += 24;
+    void canvas.addStep(kind);
   }
 
   // Double-clicking an inbound channel node ("door") on the canvas triggers a
@@ -299,8 +295,8 @@
 </script>
 
 <div class="flex h-full flex-col">
-  <header class="editor-toolbar flex items-baseline justify-between">
-    <div class="flex items-baseline gap-2">
+  <header class="editor-toolbar flex items-center justify-between">
+    <div class="flex items-center gap-2">
       <button
         type="button"
         class="self-center rounded px-2 py-1 text-xs text-zinc-600 hover:bg-black/5 dark:text-zinc-300 dark:hover:bg-white/10"
@@ -339,7 +335,7 @@
         >
       {/if}
     </div>
-    <div class="flex items-baseline gap-3">
+    <div class="flex items-center gap-3">
       <div class="flex items-center gap-1">
         <button
           type="button"
@@ -378,7 +374,7 @@
         title="Deploy this flow to a runtime server and publish a version"
         data-testid="deploy-open"
         disabled={!ready}
-        onclick={() => (deployOpen = !deployOpen)}>↑ Deploy</button
+        onclick={() => (deployOpen = !deployOpen)}>Deploy</button
       >
     </div>
   </header>
@@ -421,10 +417,21 @@
 
   <div class="relative flex min-h-0 flex-1" inert={!ready}>
     <NodePalette onadd={handleAdd} />
-    <div class="min-h-0 flex-1">
-      <FlowCanvas {editor} {activeNodeId} {activeEdgeId} {fitBox} onnodeactivate={handleNodeActivate} />
+    <div class="relative min-h-0 min-w-0 flex-1">
+      <FlowCanvas bind:this={canvas} {editor} {activeNodeId} {activeEdgeId} {fitBox} onnodeactivate={handleNodeActivate} />
+      {#if ready && !editor.flow.nodes.length}
+        <div class="pointer-events-none absolute inset-0 grid place-items-center px-5 text-center">
+          <div class="rounded-2xl border border-white/10 bg-zinc-900 p-7 shadow-xl">
+            <h2 class="text-lg font-semibold">Start your flow</h2>
+            <p class="mt-1 text-sm text-zinc-400">Choose a step on the left or start with a channel.</p>
+            <button type="button" class="pointer-events-auto mt-5 rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-indigo-200" onclick={() => handleAdd("channel")}>Add channel</button>
+          </div>
+        </div>
+      {/if}
     </div>
-    <NodeInspector {editor} onsubmit={openSubmit} onopenflow={openNested} />
+    {#if editor.selectedNode}
+      <NodeInspector {editor} onsubmit={openSubmit} onopenflow={openNested} />
+    {/if}
     {#if deployOpen}
       <DeployPanel
         flow={editor.serialize()}

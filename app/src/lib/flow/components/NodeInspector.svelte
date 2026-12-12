@@ -85,7 +85,12 @@
 >
   {#if node}
     <div class="space-y-3">
-      <h2 class="text-xs font-semibold uppercase tracking-wide text-zinc-500">Node</h2>
+      <div class="flex items-center justify-between border-b border-white/10 pb-3">
+        <h2 class="text-sm font-semibold">Step settings</h2>
+        <button type="button" aria-label="Close settings" class="rounded-md p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white" onclick={() => editor.select(null)}>
+          <svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13"/></svg>
+        </button>
+      </div>
 
       <label class="block space-y-1 text-sm">
         <span class="text-zinc-500">Kind</span>
@@ -460,7 +465,5 @@
     >
       Delete node
     </button>
-  {:else}
-    <p class="pt-2 text-sm text-zinc-500">Select a node to edit it.</p>
   {/if}
 </aside>

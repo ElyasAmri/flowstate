@@ -1,7 +1,5 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import geistLicense from "@fontsource-variable/geist/LICENSE?raw";
-  import geistMonoLicense from "@fontsource-variable/geist-mono/LICENSE?raw";
   import { tryInvoke } from "../flow/tauri";
   import {
     blankFlow,
@@ -151,11 +149,4 @@
       </p>
     {/if}
   {/if}
-  <details class="text-xs text-zinc-400">
-    <summary class="w-fit">Font licenses</summary>
-    <div class="mt-3 max-h-64 overflow-auto rounded-lg border border-border p-4">
-      <pre class="whitespace-pre-wrap break-words font-mono">{geistLicense}</pre>
-      <pre class="mt-4 whitespace-pre-wrap break-words font-mono">{geistMonoLicense}</pre>
-    </div>
-  </details>
 </div>

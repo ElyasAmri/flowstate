@@ -1,8 +1,8 @@
 <script lang="ts">
   import type { FlowEditor } from "../editor.svelte";
-  import type { FlowNode } from "../types";
+  import type { FlowNode, NodeKind } from "../types";
   import { isEntryChannel } from "../types";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { Viewport, type Point, type Size, type BoundingBox } from "../viewport.svelte";
   import {
     nodesBounds,
@@ -54,6 +54,22 @@
   function viewSize(): Size {
     const rect = canvasEl?.getBoundingClientRect();
     return { width: rect?.width ?? 0, height: rect?.height ?? 0 };
+  }
+
+  // Place new steps below occupied space near the current view, then account
+  // for the settings panel opening before centering the new card.
+  export async function addStep(kind: NodeKind) {
+    const { width, height } = viewSize();
+    const center = viewport.screenToWorld({ x: width / 2, y: height / 2 });
+    const x = Math.round(center.x - NODE_W / 2);
+    let y = Math.round(center.y - NODE_H / 2);
+    const nearby = editor.flow.nodes.filter(n => Math.abs(n.position.x - x) < NODE_W + 24);
+    for (const { position } of nearby.sort((a, b) => a.position.y - b.position.y)) {
+      if (Math.abs(position.y - y) < NODE_H + 32) y = position.y + NODE_H + 32;
+    }
+    editor.addNode(kind, { x, y });
+    await tick();
+    viewport.centerOn({ x: x + NODE_W / 2, y: y + NODE_H / 2 }, viewSize());
   }
 
   /** Frame all nodes within the viewport (the n8n "fit view"). */

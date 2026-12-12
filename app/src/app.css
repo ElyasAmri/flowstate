@@ -69,7 +69,16 @@ textarea:focus-visible, summary:focus-visible, a:focus-visible {
 .editor-panel { background: var(--color-panel); border-color: var(--color-border); }
 .editor-panel :is(input, select, textarea) { background: #202024; border-color: var(--color-border); border-radius: 8px; }
 .editor-panel :is(input, select, textarea):hover:not(:disabled) { border-color: #52525b; }
-.palette-item { min-height: 40px; border-radius: 8px; padding: 10px 12px; }
+.editor-toolbar [data-testid="deploy-open"] {
+  background: var(--color-accent);
+  color: var(--color-zinc-950);
+  font-weight: 600;
+  padding: 7px 16px;
+}
+.editor-toolbar [data-testid="deploy-open"]:hover { background: #c7d2fe; }
+.editor-toolbar [data-testid="back"] { background: #26262b; font-size: 16px; border-radius: 8px; }
+.editor-toolbar [data-testid="back"]:hover { background: #34343b; }
+.palette-item { min-height: 40px; border-radius: 8px; padding: 10px 8px; }
 .palette-item:hover { background: #202024; }
 
 @media (max-width: 700px) {
