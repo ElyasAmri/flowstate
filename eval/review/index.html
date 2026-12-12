@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Receipt lab | Flowstate</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0 auto;padding:4vw;max-width:950px;background:#eef3f2;color:#16302c;font:17px/1.5 system-ui,sans-serif}
+header,.row {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header {border-bottom:1px solid #bccaca;padding-bottom:16px;margin-bottom:5vh}
+small {color:#3a615a;font:bold 13px monospace;letter-spacing:.05em;text-transform:uppercase}
+h1 {font-size:clamp(28px,5vw,44px);letter-spacing:-.04em;line-height:1.1;margin:18px 0}
+p {max-width:62ch}
+section,article,form {padding:clamp(18px,4vw,36px);background:white;border-radius:20px}
+.grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:20px}
+article {background:#164a43;color:white}
+article small {color:#acdfcc}
+.paper {background:#fffcf4;color:#242723;padding:26px;margin:22px 0;border-radius:4px;box-shadow:0 10px 20px #0002;font-size:22px}
+.total {border-top:2px dashed #babcb2;padding-top:20px;margin-top:20px}
+button,input,select {border-radius:9px;font:inherit;padding:12px 16px;border:1px solid #819894;background:white;color:inherit}
+button {background:#165d4d;color:white;cursor:pointer;border:0;font-weight:600}
+button:hover {background:#103f34}
+button.secondary {background:#eaf1ef;color:#184a41}
+:focus-visible {outline:3px solid #d57513;outline-offset:3px}
+label {display:block;font-weight:600;margin:20px 0 6px}
+input,select,form button {width:100%}
+form button {margin-top:15px}
+#intro button {margin:6px 6px 0 0}
+</style>
+<header><strong>Flowstate / Receipt lab</strong><small>Offline study</small></header>
+<main id="app">
+<section id="intro">
+<small>8 synthetic receipts</small>
+<h1>Check the evidence</h1>
+<p>Record the purchase category and total for each receipt. Some fields start blank. Others contain simulated suggestions that may be wrong. Check every field.</p>
+<p>If either field is unreadable, choose Unresolved. Work in one sitting. Timing begins when you choose a set. Refreshing clears the session.</p>
+<p>Use your assigned set or flip a coin. Answers stay on this device.</p>
+<button onclick="start('A')">Start set A</button><button onclick="start('B')" class="secondary">Start set B</button>
+</section>
+</main>
+<script src="model.js"></script>
+<script src="review.js"></script>
+</html>

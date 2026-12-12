@@ -4,6 +4,16 @@ Follow-up to the [public service research brief](public-service-automation-resea
 
 See the [receipt policy stress study](receipt-probe.md) for cases where the bridge itself produces no verdict or an unexpected approval.
 
+## Reviewer rehearsal
+
+Open [the local exercise](../eval/review/index.html) from the checkout in a browser. Keep its sibling scripts beside it. No installation or server is needed. Run `node eval/review/test.cjs` to check scoring.
+
+Randomly assign bilingual reviewers to A or B in equal numbers. Each person completes one set once, without interruption. Both sets use the same eight synthetic receipts in fixed order. The sets swap manual and assisted assignment per receipt. Each arm includes two receipts per language and one obscured total. Two of four simulated prefills per set are wrong. Give no hints about which ones. Do not enter personal data.
+
+Save the JSON at completion. Each row contains the case number, language, mode, elapsed milliseconds including idle time and outcome flags. No entered values or reviewer identifiers are included. A correct response matches both fields or flags an obscured total as unresolved. A correction is a correct final response to a planted error. Compare each case across sets and retain the number of abandoned sessions separately. Refresh discards data.
+
+Use this to rehearse the protocol only. The task tests transcription and category matching with scripted suggestions. It cannot measure model accuracy, benefit eligibility, actual queue delivery or the full time cost of staff review. Do not estimate language effects from these unmatched case types.
+
 ## Controlled experiment
 
 The existing scorer (eval/score.py:64) uses submitted predictions for accuracy, and looks for review-required cases within those predictions. Its false approval rate counts unsafe approvals per returned prediction. That is useful for measuring the mix of returned work, but cannot quantify the risk for a specific reference group or detect a missing case by itself.
