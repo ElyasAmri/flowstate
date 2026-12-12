@@ -2,6 +2,8 @@
 
 Follow-up to the [public service research brief](public-service-automation-research.md). The first measurement decision is to freeze the set of submissions independently of the prediction log. An absent row cannot establish that an applicant reached an officer.
 
+See the [receipt policy stress study](receipt-probe.md) for cases where the bridge itself produces no verdict or an unexpected approval.
+
 ## Controlled experiment
 
 The existing scorer (eval/score.py:64) uses submitted predictions for accuracy, and looks for review-required cases within those predictions. Its false approval rate counts unsafe approvals per returned prediction. That is useful for measuring the mix of returned work, but cannot quantify the risk for a specific reference group or detect a missing case by itself.

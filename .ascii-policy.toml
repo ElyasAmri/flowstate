@@ -7,5 +7,6 @@
 "eval/data/coru_blind.json" = "Native Arabic receipt examples and merchant names must remain readable."
 "eval/data/ledger.json" = "Native Arabic receipt examples and merchant names must remain readable."
 "eval/data/merchants.json" = "Native Arabic receipt examples and merchant names must remain readable."
+"eval/data/receipt_probe.json" = "Native Arabic numeric formatting and translations for paired probes."
 "eval/parse_coru.py" = "Native Arabic receipt examples and merchant names must remain readable."
 "examples/flows/receipt-claims.json" = "Native Arabic receipt examples and merchant names must remain readable."
