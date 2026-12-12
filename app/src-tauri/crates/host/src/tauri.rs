@@ -20,10 +20,9 @@ impl Worktree {
     }
 
     fn resolve(cwd: &Path) -> io::Result<(Self, bool)> {
-        let output = std::process::Command::new("git")
+        let output = crate::process::std_command("git")
             .args([
                 "rev-parse",
-                "--path-format=absolute",
                 "--show-toplevel",
                 "--absolute-git-dir",
                 "--git-common-dir",
@@ -41,7 +40,9 @@ impl Worktree {
             ));
         }
         let git = std::fs::canonicalize(paths[1])?;
-        let common = std::fs::canonicalize(paths[2])?;
+        // --git-common-dir can be relative to cwd (including from a subdirectory).
+        // Avoid --path-format=absolute, which requires Git 2.31 or newer.
+        let common = std::fs::canonicalize(cwd.join(paths[2]))?;
         Ok((Self(common.join("maestro-tauri")), git == common))
     }
 
@@ -55,14 +56,22 @@ impl Worktree {
         Ok(())
     }
 
-    fn lock(&self) -> io::Result<File> {
+    fn lock(&self) -> io::Result<OwnerLock> {
         self.prepare()?;
-        OpenOptions::new()
+        let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(self.0.join("owner.lock"))
+            .open(self.0.join("owner.lock"))?;
+        file.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Tauri app is in use by another Maestro process",
+            ),
+            std::fs::TryLockError::Error(error) => error,
+        })?;
+        Ok(OwnerLock(file))
     }
 
     pub fn advertise(&self) -> io::Result<Advertisement> {
@@ -104,13 +113,6 @@ impl Worktree {
 
     pub fn claim(&self, port: u16, token: &str) -> io::Result<Claim> {
         let file = self.lock()?;
-        file.try_lock().map_err(|error| match error {
-            std::fs::TryLockError::WouldBlock => io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "Tauri app is in use by another Maestro process",
-            ),
-            std::fs::TryLockError::Error(error) => error,
-        })?;
         if !self.available() {
             self.ensure_supported_app()?;
             return Err(io::Error::other(
@@ -139,10 +141,9 @@ impl Worktree {
         if !request.owner.is_alive() {
             return None;
         }
-        let file = self.lock().ok()?;
-        match file.try_lock() {
-            Ok(()) => None,
-            Err(std::fs::TryLockError::WouldBlock) => Some(request),
+        match self.lock() {
+            Ok(_) => None,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Some(request),
             Err(_) => None,
         }
     }
@@ -174,16 +175,27 @@ impl AppLaunch {
     }
 }
 
-/// Capture at binary startup, before session cwd changes or resume processing.
-pub fn launch_worktree() -> Result<Worktree, String> {
-    static LAUNCH: OnceLock<Result<Worktree, String>> = OnceLock::new();
+static LAUNCH: OnceLock<Result<Worktree, String>> = OnceLock::new();
+
+/// Freeze the local startup identity before session cwd changes or resume processing.
+/// An explicit directory wins over the process cwd. Failures are frozen too.
+pub fn init_launch_worktree(cwd: Option<&Path>) -> Result<Worktree, String> {
     LAUNCH
         .get_or_init(|| {
-            std::env::current_dir()
+            cwd.map(Path::to_path_buf)
+                .map_or_else(std::env::current_dir, Ok)
                 .and_then(|cwd| Worktree::from_launch_dir(&cwd))
                 .map_err(|e| e.to_string())
         })
         .clone()
+}
+
+/// Read only: a session must never lazily retarget the process identity.
+pub fn launch_worktree() -> Result<Worktree, String> {
+    LAUNCH
+        .get()
+        .cloned()
+        .unwrap_or_else(|| Err("Tauri launch worktree was not initialized".into()))
 }
 
 fn identity() -> io::Result<ProcessIdentity> {
@@ -199,8 +211,17 @@ pub struct Request {
     pub nonce: String,
 }
 
+struct OwnerLock(File);
+
+impl Drop for OwnerLock {
+    fn drop(&mut self) {
+        // Closing alone can leave a Unix lock held by a fork-inherited descriptor.
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Claim {
-    file: Option<File>,
+    file: Option<OwnerLock>,
     path: PathBuf,
     pub request: Request,
 }
@@ -256,6 +277,77 @@ mod tests {
     }
 
     #[test]
+    fn launch_identity_child() {
+        let Ok(case) = std::env::var("MAESTRO_TEST_LAUNCH_IDENTITY") else {
+            return;
+        };
+        assert!(launch_worktree().unwrap_err().contains("not initialized"));
+        let original = std::env::current_dir().unwrap();
+        let explicit = match case.as_str() {
+            "explicit" => Some(Path::new("project")),
+            "non-git" => Some(Path::new("non-git")),
+            "missing" => Some(Path::new("missing")),
+            "fallback" => None,
+            _ => panic!("unknown case"),
+        };
+        let frozen = init_launch_worktree(explicit);
+        if matches!(case.as_str(), "non-git" | "missing") {
+            assert!(frozen.is_err());
+        } else {
+            let expected = Worktree::from_launch_dir(&original.join(if case == "explicit" {
+                "project"
+            } else {
+                "."
+            }))
+            .unwrap();
+            assert_eq!(frozen, Ok(expected));
+        }
+        std::env::set_current_dir(original.join("other")).unwrap();
+        assert_eq!(launch_worktree(), frozen);
+        assert_eq!(init_launch_worktree(Some(Path::new("."))), frozen);
+        assert_eq!(init_launch_worktree(None), frozen);
+    }
+
+    #[test]
+    fn startup_identity_uses_explicit_or_fallback_and_freezes_success_and_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [".", "project", "other", "non-git"] {
+            std::fs::create_dir_all(dir.path().join(name)).unwrap();
+            if name != "non-git" {
+                assert!(crate::process::std_command("git")
+                    .arg("init")
+                    .current_dir(dir.path().join(name))
+                    .output()
+                    .unwrap()
+                    .status
+                    .success());
+            }
+        }
+        // Put the non-Git directory outside the fallback repository.
+        let non_git = tempfile::tempdir().unwrap();
+        for case in ["explicit", "fallback", "non-git", "missing"] {
+            let cwd = if case == "non-git" {
+                std::fs::create_dir_all(non_git.path().join("non-git")).unwrap();
+                std::fs::create_dir_all(non_git.path().join("other")).unwrap();
+                non_git.path()
+            } else {
+                dir.path()
+            };
+            let output = crate::process::std_command(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tauri::tests::launch_identity_child",
+                    "--nocapture",
+                ])
+                .env("MAESTRO_TEST_LAUNCH_IDENTITY", case)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{case}: {output:?}");
+        }
+    }
+
+    #[test]
     fn idle_and_dead_owner_discovery_do_not_contend_with_claims() {
         let (_dir, tree) = fixture();
         let _app = tree.advertise().unwrap();
@@ -293,7 +385,63 @@ mod tests {
             .contains("in use"));
         drop(claim);
         assert!(tree.request().is_none());
-        assert!(tree.claim(2345, "other").is_ok());
+        drop(tree.claim(2345, "other").unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropped_claim_unlocks_with_inherited_descriptor_alive() {
+        let (_dir, tree) = fixture();
+        let _app = tree.advertise().unwrap();
+        let claim = tree.claim(1234, "first").unwrap();
+        let inherited = claim.file.as_ref().unwrap().0.try_clone().unwrap();
+        drop(claim);
+        let reclaimed = tree.claim(2345, "second").unwrap();
+        drop(inherited);
+        assert_eq!(
+            tree.claim(3456, "third").err().unwrap().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(reclaimed);
+        drop(tree.claim(3456, "third").unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uncommitted_claim_releases_lock_before_forked_child_exits() {
+        let (_dir, tree) = fixture();
+        let _app = tree.advertise().unwrap();
+        let claim = tree.claim(1234, "parent").unwrap();
+        let mut pipe = [-1; 2];
+        // The child deliberately holds the inherited descriptor before exec.
+        // Only async-signal-safe libc calls are made on the child side of fork.
+        assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            unsafe {
+                libc::close(pipe[1]);
+                let mut byte = 0u8;
+                let read = libc::read(pipe[0], (&mut byte as *mut u8).cast(), 1);
+                libc::_exit(if read == 1 { 0 } else { 1 });
+            }
+        }
+        unsafe { libc::close(pipe[0]) };
+        if pid < 0 {
+            unsafe { libc::close(pipe[1]) };
+            panic!("fork failed: {}", io::Error::last_os_error());
+        }
+        drop(claim);
+        let replacement = tree.claim(2345, "replacement");
+        // Always release and reap our fixture child before asserting the result.
+        let byte = 1u8;
+        let written = unsafe { libc::write(pipe[1], (&byte as *const u8).cast(), 1) };
+        unsafe { libc::close(pipe[1]) };
+        let mut status = 0;
+        let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
+        assert_eq!(written, 1);
+        assert_eq!(waited, pid);
+        assert_eq!(status, 0);
+        assert!(replacement.is_ok(), "{:?}", replacement.err());
     }
 
     #[test]
@@ -328,7 +476,7 @@ mod tests {
     fn committed_owner_survives_app_restart_and_crash_releases_lock() {
         let (_dir, tree) = fixture();
         let app = tree.advertise().unwrap();
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut child = crate::process::std_command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "tauri::tests::process_owner_child",
@@ -358,19 +506,23 @@ mod tests {
 
     #[test]
     fn main_worktree_subdirectories_match_but_linked_and_non_git_fail() {
+        let _env = crate::test_env_lock();
         let dir = tempfile::tempdir().unwrap();
         assert!(Worktree::from_launch_dir(dir.path())
             .unwrap_err()
             .to_string()
             .contains("unsupported"));
         let git = |args: &[&str]| {
-            assert!(std::process::Command::new("git")
+            let output = crate::process::std_command("git")
                 .current_dir(dir.path())
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_COMMON_DIR")
+                .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath="])
                 .args(args)
                 .output()
-                .unwrap()
-                .status
-                .success());
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
         };
         git(&["init"]);
         git(&[
@@ -385,6 +537,12 @@ mod tests {
         ]);
         std::fs::create_dir(dir.path().join("sub")).unwrap();
         let main = Worktree::from_launch_dir(dir.path()).unwrap();
+        assert_eq!(
+            main.0,
+            std::fs::canonicalize(dir.path().join(".git"))
+                .unwrap()
+                .join("maestro-tauri")
+        );
         assert_eq!(
             main,
             Worktree::from_launch_dir(&dir.path().join("sub")).unwrap()

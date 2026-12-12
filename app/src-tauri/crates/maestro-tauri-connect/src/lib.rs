@@ -37,8 +37,8 @@ const PROTOCOL_VERSION: u32 = 1;
 /// waits for a lazy claim, then maintains only that owner's `/ext` connection.
 /// Returns immediately; call once during `setup`.
 pub fn attach<R: Runtime>(app: AppHandle<R>) {
-    let launch = match project_dir().and_then(|cwd| AppLaunch::from_launch_dir(&cwd)) {
-        Ok(launch) => launch,
+    let cwd = match project_dir() {
+        Ok(cwd) => cwd,
         Err(error) => {
             log::debug!("maestro-connect: {error}");
             return;
@@ -70,7 +70,23 @@ pub fn attach<R: Runtime>(app: AppHandle<R>) {
         }
     });
 
-    tauri::async_runtime::spawn(connect_loop(app, pending, launch));
+    tauri::async_runtime::spawn(async move {
+        // Git discovery must not block the GUI or async runtime threads.
+        let discovery =
+            tauri::async_runtime::spawn_blocking(move || AppLaunch::from_launch_dir(&cwd)).await;
+        let launch = match discovery {
+            Ok(Ok(launch)) => launch,
+            Ok(Err(error)) => {
+                log::debug!("maestro-connect: {error}");
+                return;
+            }
+            Err(error) => {
+                log::debug!("maestro-connect: launch discovery task failed: {error}");
+                return;
+            }
+        };
+        connect_loop(app, pending, launch).await;
+    });
 }
 
 /// Advertise availability but do not dial until a tool claims this worktree.

@@ -1,7 +1,29 @@
-//! Host interpreter selection.
+//! Host interpreter selection and explicit target-shell argument quoting.
+
+/// Quote one literal argument for a POSIX shell, including an empty argument.
+/// This does not validate executable options or make a whole command safe.
+pub fn quote_posix(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+/// Quote one literal argument for PowerShell, independent of the host OS.
+pub fn quote_powershell(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn target_shell_quoting_preserves_literal_metacharacters() {
+        assert_eq!(super::quote_posix(""), "''");
+        assert_eq!(super::quote_powershell(""), "''");
+        assert_eq!(super::quote_posix("it's; $x"), "'it'\"'\"'s; $x'");
+        assert_eq!(super::quote_powershell("it's; $x"), "'it''s; $x'");
+    }
+}
 
 #[cfg(windows)]
-use std::{os::windows::process::CommandExt, process::Stdio, sync::OnceLock};
+use std::{process::Stdio, sync::OnceLock};
 
 /// The Windows shell executable to use, detected once: prefer PowerShell 7+
 /// (`pwsh`) when installed, falling back to the built-in Windows PowerShell 5.1
@@ -16,8 +38,7 @@ use std::{os::windows::process::CommandExt, process::Stdio, sync::OnceLock};
 pub fn windows_shell() -> &'static str {
     static SHELL: OnceLock<&'static str> = OnceLock::new();
     SHELL.get_or_init(|| {
-        let ok = std::process::Command::new("pwsh")
-            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+        let ok = crate::process::std_command("pwsh")
             .arg("-NoProfile")
             .arg("-NoLogo")
             .arg("-Command")

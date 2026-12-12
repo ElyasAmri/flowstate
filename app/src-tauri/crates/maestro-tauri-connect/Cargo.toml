@@ -1,5 +1,5 @@
 # Vendored from github.com/ElyasAmri/maestro, crates/tauri-connect
-# at 443739e1e028bd0c22d978d1d0b17ccce74c9cf5. See README.md for local differences.
+# at e2f76cc8310a03dfa4446355a22b7e5ef2df0578. See README.md for local differences.
 # Attached only in debug builds; no sibling checkout is required.
 [package]
 name = "maestro-tauri-connect"
@@ -33,4 +33,5 @@ log = "0.4"
 warnings = "deny"
 
 [lints.clippy]
+allow_attributes_without_reason = "deny"
 all = { level = "warn", priority = -1 }

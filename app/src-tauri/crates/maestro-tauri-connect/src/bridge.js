@@ -25,6 +25,30 @@ async (reqId, P) => {
       // Nothing we can do from here; the connector will time the request out.
     }
   };
+  // Runs model code with top-level await. A synchronous script keeps indirect
+  // eval's completion value; otherwise the code runs as an async expression or,
+  // failing that, an async function body whose value comes from `return`.
+  // Candidates are only compiled (never run) until one parses, so a runtime
+  // SyntaxError (JSON.parse) cannot trigger a second execution. A class static
+  // block rejects both `await` and `return`, exactly as a script does.
+  const evalAsync = (code) => {
+    const AsyncFunction = (async () => {}).constructor;
+    const compile = (make) => {
+      try {
+        return make();
+      } catch (e) {
+        if (e instanceof SyntaxError) return null;
+        throw e;
+      }
+    };
+    if (compile(() => new Function("(class{static{\n" + code + "\n}})"))) {
+      return (0, eval)(code);
+    }
+    const fn =
+      compile(() => new AsyncFunction("return (\n" + code + "\n);")) ||
+      compile(() => new AsyncFunction(code));
+    return fn ? fn() : (0, eval)(code);
+  };
   try {
     let result;
     switch (P.action) {
@@ -113,7 +137,7 @@ async (reqId, P) => {
         break;
       }
       case "eval": {
-        result = { value: await (0, eval)(P.expression) };
+        result = { value: await evalAsync(P.expression) };
         break;
       }
       case "invoke": {

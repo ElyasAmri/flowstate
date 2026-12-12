@@ -123,28 +123,27 @@ fn window_action<R: Runtime>(app: &AppHandle<R>, payload: &Value) -> Result<Valu
     let w = app
         .get_webview_window(&label)
         .ok_or_else(|| format!("no window labeled {label}"))?;
-    let to_err = |e: tauri::Error| e.to_string();
     match op {
-        "focus" => w.set_focus().map_err(to_err)?,
-        "show" => w.show().map_err(to_err)?,
-        "hide" => w.hide().map_err(to_err)?,
-        "close" => w.close().map_err(to_err)?,
-        "minimize" => w.minimize().map_err(to_err)?,
-        "maximize" => w.maximize().map_err(to_err)?,
-        "unmaximize" => w.unmaximize().map_err(to_err)?,
+        "focus" => w.set_focus(),
+        "show" => w.show(),
+        "hide" => w.hide(),
+        "close" => w.close(),
+        "minimize" => w.minimize(),
+        "maximize" => w.maximize(),
+        "unmaximize" => w.unmaximize(),
         "set_size" => {
             let width = num(payload, "width").ok_or("set_size requires `width`")?;
             let height = num(payload, "height").ok_or("set_size requires `height`")?;
             w.set_size(LogicalSize::new(width, height))
-                .map_err(to_err)?;
         }
         "set_position" => {
             let x = num(payload, "x").ok_or("set_position requires `x`")?;
             let y = num(payload, "y").ok_or("set_position requires `y`")?;
-            w.set_position(LogicalPosition::new(x, y)).map_err(to_err)?;
+            w.set_position(LogicalPosition::new(x, y))
         }
         other => return Err(format!("unknown window op: {other}")),
     }
+    .map_err(|e| e.to_string())?;
     Ok(json!({ "ok": true, "op": op, "label": label }))
 }
 

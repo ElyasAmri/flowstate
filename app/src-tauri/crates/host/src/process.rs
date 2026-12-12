@@ -15,6 +15,19 @@ use std::io;
 
 use tokio::process::{Child, Command};
 
+/// Build a noninteractive command without allocating a Windows console.
+pub fn std_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let command = std::process::Command::new(program);
+    #[cfg(windows)]
+    let command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = command;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        command
+    };
+    command
+}
+
 /// Whether a process with this pid currently exists.
 ///
 /// Unix: signal-0 probe. Only ESRCH means dead; EPERM means the pid exists
@@ -51,7 +64,7 @@ pub fn pid_is_alive(pid: u32) -> bool {
         let mut code = 0u32;
         let ok = GetExitCodeProcess(handle, &mut code);
         CloseHandle(handle);
-        ok != 0 && code == STILL_ACTIVE as u32
+        ok == 0 || code == STILL_ACTIVE as u32
     }
 }
 
@@ -78,6 +91,31 @@ impl ProcessIdentity {
     pub fn is_alive(&self) -> bool {
         pid_start_time(self.pid) == Some(self.start)
     }
+
+    /// Unknown process identity or access failures are not evidence of death.
+    pub fn is_confirmed_dead(&self) -> bool {
+        match pid_start_time(self.pid) {
+            Some(start) => start != self.start,
+            // A zombie has exited and only holds its pid until reaped, so it is
+            // never THIS process running, even under a subreaper that has not
+            // reaped it yet. A signal-0 probe still succeeds on it.
+            None => pid_is_zombie(self.pid) || !pid_is_alive(self.pid),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pid_is_zombie(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rfind(')')
+            .and_then(|end| stat[end + 1..].split_ascii_whitespace().next())
+            == Some("Z")
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pid_is_zombie(_pid: u32) -> bool {
+    false
 }
 
 /// The start time of the live process `pid`, in a platform-specific unit
