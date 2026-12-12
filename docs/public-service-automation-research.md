@@ -84,6 +84,8 @@ The reviewer needs the original field crop in context, competing readings, appli
 
 ## 7. Pilot protocol and stop conditions
 
+See the [follow-up receipt pilot](receipt-pilot.md) for a reproducible missing-output experiment, scoring tool and sample plan.
+
 **Stage A: establish a baseline.** Pick one service and one office. Use a consecutive cohort for realistic prevalence and a separate challenge set for rare harms. Pre-register primary outcomes, minimum useful time saving, harm tolerances and subgroup reporting before selecting a model. Obtain permissions first. Start with synthetic examples if permissions are pending.
 
 **Stage B: independent reference.** Two bilingual reviewers label fields, evidence locations, applicable clauses and appropriate next action without seeing model output. A third resolves disagreements. Retain unresolved cases as review-required. Do not derive test truth solely from the running rule engine. Freeze a holdout and document exclusions.
