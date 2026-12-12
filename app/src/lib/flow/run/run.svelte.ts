@@ -50,7 +50,17 @@ export interface TraceEntry {
  *  core is testable and so the UI wires them to Tauri commands. */
 export interface Executors {
   runShell(command: string): Promise<{ exit: number; text: string }>;
-  runAgent(prompt: string, agentRef?: string): Promise<string>;
+  /**
+   * Call a Fanar agent. `image` (base64 data URL or raw base64) and `backend`
+   * (backend-name override, e.g. "fanar-oryx" for the vision model) are optional:
+   * omit both for the default text-only call against the "fanar" backend.
+   */
+  runAgent(
+    prompt: string,
+    agentRef?: string,
+    image?: string,
+    backend?: string,
+  ): Promise<string>;
 }
 
 /** Outcome of the immediately-executed node (what guards/sets read). */
@@ -60,6 +70,78 @@ type Outcome = Record<string, Value>;
 function parseVerdict(text: string): string {
   const m = text.match(/VERDICT:\s*([A-Za-z_]+)/);
   return m ? m[1].toLowerCase() : "";
+}
+
+/**
+ * Extract a structured object from an agent reply ("Approach 2: code decides":
+ * an extraction agent answers with a JSON object that a deterministic policy
+ * then judges). Prefers the first ```json fenced block; falls back to the first
+ * balanced `{...}` object in the text. Total: returns `null` on any miss or
+ * parse failure. It never throws, so a plain-text reply leaves the run unchanged.
+ */
+function extractFields(text: string): Record<string, unknown> | null {
+  const candidates: string[] = [];
+  const fence = text.match(/```json\s*([\s\S]*?)```/i);
+  if (fence) candidates.push(fence[1]);
+  const braced = firstBalancedObject(text);
+  if (braced) candidates.push(braced);
+  for (const raw of candidates) {
+    try {
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === "object" && !Array.isArray(obj))
+        return obj as Record<string, unknown>;
+    } catch {
+      // try the next candidate
+    }
+  }
+  return null;
+}
+
+/** The first balanced `{...}` substring (string-aware), or null. */
+function firstBalancedObject(text: string): string | null {
+  const start = text.indexOf("{");
+  if (start === -1) return null;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') inStr = true;
+    else if (c === "{") depth++;
+    else if (c === "}") {
+      depth--;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
+/** UTF-8-safe base64 of a string. Plain `btoa` mangles non-Latin1 (Arabic)
+ *  text, so the string is encoded to UTF-8 bytes first. */
+function utf8ToBase64(s: string): string {
+  const bytes = new TextEncoder().encode(s);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+/** Canonicalise a parsed value so its serialisation is stable regardless of
+ *  the key order the agent emitted (object keys sorted, recursively). */
+function canonicalize(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonicalize);
+  if (v && typeof v === "object") {
+    const src = v as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(src).sort()) out[k] = canonicalize(src[k]);
+    return out;
+  }
+  return v;
 }
 
 export class FlowRun {
@@ -79,6 +161,10 @@ export class FlowRun {
   pendingTimer = $state<{ nodeId: string; seconds: number } | null>(null);
   /** The citizen-facing result once done (the last drafted message, if any). */
   result = $state<string>("");
+  /** The decision constant a node emitted (e.g. APPROVED, REJECTED_OVER_CAP),
+   *  captured generically from any node whose output text is an UPPER_SNAKE token,
+   *  which is exactly what the deterministic policy step prints. */
+  verdict = $state<string>("");
   error = $state<string>("");
 
   /** Per-step delay (ms) so the visual flow on the diagram is visible. Tuned so
@@ -130,6 +216,7 @@ export class FlowRun {
     this.vars = { ...payload };
     this.trace = [];
     this.result = "";
+    this.verdict = "";
     this.error = "";
     this.pending = null;
     this.pendingTimer = null;
@@ -243,7 +330,10 @@ export class FlowRun {
     const instruction = allowed.length
       ? `\n\nEnd your reply with a line "VERDICT: <verdict>" where <verdict> is one of: ${allowed.join(" | ")}.`
       : "";
-    let text = await this.exec.runAgent(basePrompt + instruction, node.agentRef);
+    const img = node.imageVar ? this.vars[node.imageVar] : undefined;
+    const image = typeof img === "string" && img ? img : undefined;
+    const ask = (prompt: string) => this.exec.runAgent(prompt, node.agentRef, image, node.backend);
+    let text = await ask(basePrompt + instruction);
     let verdict = parseVerdict(text);
     if (allowed.length && !allowed.includes(verdict)) {
       this.log(node, `${agentName} -> invalid verdict, retrying`);
@@ -251,7 +341,7 @@ export class FlowRun {
         basePrompt +
         instruction +
         `\n\nYour previous reply did not include a valid VERDICT line. Reply again, ending with exactly one VERDICT line.`;
-      text = await this.exec.runAgent(retryPrompt, node.agentRef);
+      text = await ask(retryPrompt);
       verdict = parseVerdict(text);
       if (!allowed.includes(verdict)) {
         throw new Error(
@@ -265,7 +355,29 @@ export class FlowRun {
         ? `${agentName} -> VERDICT: ${verdict}`
         : `${agentName} replied`,
     );
+    this.ingestAgentFields(text);
     return { text, verdict };
+  }
+
+  /** Parse an agent reply for a structured object and, if present, set each
+   *  top-level scalar field as a flow var plus `fields_b64` (UTF-8-safe base64
+   *  of the canonical object). Total: a non-JSON reply is a no-op. */
+  private ingestAgentFields(text: string): void {
+    const fields = extractFields(text);
+    if (!fields) return;
+    for (const [k, v] of Object.entries(fields)) {
+      if (
+        typeof v === "string" ||
+        typeof v === "number" ||
+        typeof v === "boolean"
+      )
+        this.vars[k] = v;
+    }
+    try {
+      this.vars.fields_b64 = utf8ToBase64(JSON.stringify(canonicalize(fields)));
+    } catch {
+      // Leave fields_b64 unset if encoding fails: stay total.
+    }
   }
 
   private async executeAction(node: FlowNode): Promise<Outcome> {
@@ -274,7 +386,10 @@ export class FlowRun {
         const { exit, text } = await this.exec.runShell(
           this.template(node.command ?? ""),
         );
-        this.log(node, `shell exit ${exit}`);
+        // Surface the command's output (e.g. the policy verdict) rather than a
+        // bare exit code, so the trace reads "-> REJECTED_OVER_CAP".
+        const first = text.split("\n")[0].trim().slice(0, 80);
+        this.log(node, first ? `-> ${first}` : `shell exit ${exit}`);
         return { exit, text };
       }
       case "set": {
@@ -403,6 +518,12 @@ export class FlowRun {
     // If the just-run node produced a citizen-facing message, remember it.
     if (typeof outcome.text === "string" && node.kind === "agent")
       this.result = outcome.text;
+    // Capture an UPPER_SNAKE decision constant (the deterministic policy verdict)
+    // so the UI can show it explicitly, e.g. REJECTED_OVER_CAP / ESCALATE_*.
+    if (typeof outcome.text === "string") {
+      const tok = outcome.text.trim();
+      if (/^[A-Z][A-Z0-9_]{2,}$/.test(tok)) this.verdict = tok;
+    }
     // Show the edge traversal, then move currentId so the next node lights up.
     this.activeEdgeId = taken.id;
     this.currentId = taken.to;

@@ -1,0 +1,936 @@
+/* Flowstate deck: Fanar-branded, art-directed theme over reveal.js "black".
+   Navy gradient ground, azure accent, geometric QCRI motif, Inter + IBM Plex
+   Sans Arabic, bespoke per-slide layouts. Designed to the reveal 960x700 stage. */
+
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap");
+
+:root {
+  --ink: #081235;
+  --ink-2: #0e2a5e;
+  --azure: #2ba9e0;
+  --cyan: #5bc5f2;
+  --paper: #ffffff;
+  --muted: #9fb0d6;
+  --line: rgba(255, 255, 255, 0.12);
+  --panel: rgba(255, 255, 255, 0.035);
+  --ok: #34d399;
+  --warn: #fbbf24;
+  --bad: #fb7185;
+}
+
+/* ---------- Base theme variable overrides ---------- */
+.reveal {
+  --r-main-font: "Inter", system-ui, sans-serif;
+  --r-heading-font: "Inter", system-ui, sans-serif;
+  --r-main-color: var(--paper);
+  --r-heading-color: var(--paper);
+  --r-link-color: var(--azure);
+  --r-link-color-hover: var(--cyan);
+  --r-selection-background-color: var(--azure);
+  --r-heading-font-weight: 700;
+  -webkit-font-smoothing: antialiased;
+  font-size: 34px;
+}
+
+.reveal-viewport {
+  background:
+    radial-gradient(1200px 700px at 78% -10%, rgba(43, 169, 224, 0.16), transparent 60%),
+    linear-gradient(155deg, var(--ink) 0%, var(--ink-2) 100%) !important;
+}
+
+/* Faint Fanar calligraphy watermark. */
+.reveal-viewport::after {
+  content: "فنار";
+  position: fixed;
+  right: 0.35em;
+  bottom: -0.15em;
+  font-family: "IBM Plex Sans Arabic", serif;
+  font-size: 7rem;
+  font-weight: 700;
+  color: var(--paper);
+  opacity: 0.035;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* ---------- Geometric QCRI motif (corner triangles) ---------- */
+.reveal .slides::before,
+.reveal .slides::after {
+  content: "";
+  position: fixed;
+  width: 240px;
+  height: 240px;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.5;
+}
+.reveal .slides::before {
+  top: 0;
+  left: 0;
+  background: linear-gradient(135deg, rgba(43, 169, 224, 0.22), transparent 55%);
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+.reveal .slides::after {
+  bottom: 0;
+  right: 0;
+  background: linear-gradient(315deg, rgba(91, 197, 242, 0.16), transparent 55%);
+  clip-path: polygon(100% 100%, 100% 0, 0 100%);
+}
+
+/* ---------- Headings ---------- */
+.reveal h1,
+.reveal h2,
+.reveal h3 {
+  text-transform: none;
+  line-height: 1.05;
+}
+.reveal h1 {
+  font-size: 3.4em;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  text-shadow: 0 0 38px rgba(43, 169, 224, 0.28);
+}
+.reveal h2 {
+  font-size: 1.45em;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  margin-bottom: 0.6em;
+}
+
+/* Eyebrow + numeral above a section title. */
+.reveal .eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  font-size: 0.42em;
+  text-transform: uppercase;
+  letter-spacing: 0.22em;
+  color: var(--azure);
+  font-weight: 600;
+  margin-bottom: 0.7em;
+}
+.reveal .eyebrow::before {
+  content: "";
+  width: 1.8em;
+  height: 2px;
+  background: var(--azure);
+}
+.reveal .numeral {
+  position: absolute;
+  top: 0.5em;
+  right: 0.7em;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 1.1em;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.12);
+  z-index: 1;
+}
+
+/* ---------- Body ---------- */
+.reveal .slides section {
+  text-align: left;
+  top: 0 !important;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 1.1em 0.4em 1.4em;
+}
+.reveal p,
+.reveal li {
+  line-height: 1.45;
+}
+.reveal strong {
+  color: var(--paper);
+  font-weight: 600;
+}
+.reveal .azure {
+  color: var(--azure);
+  font-weight: 600;
+}
+.reveal .lead {
+  font-size: 0.78em;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.reveal .subtitle {
+  opacity: 0.7;
+  font-size: 0.6em;
+}
+.reveal .caption {
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.52em;
+  margin-top: 0.6em;
+  line-height: 1.4;
+}
+
+/* Icon bullet list (no default discs). */
+.reveal ul.feat {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.reveal ul.feat li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55em;
+  margin: 0.5em 0;
+  font-size: 0.82em;
+}
+.reveal ul.feat li svg {
+  flex: none;
+  width: 1.05em;
+  height: 1.05em;
+  margin-top: 0.15em;
+  stroke: var(--azure);
+}
+
+/* ---------- Layouts ---------- */
+.reveal .hero {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+}
+.reveal .hero .rule {
+  width: 3.2em;
+  height: 3px;
+  background: var(--azure);
+  border-radius: 2px;
+  margin: 0.5em 0 0.7em;
+}
+.reveal .split {
+  display: grid;
+  grid-template-columns: 1.05fr 0.95fr;
+  gap: 1.3em;
+  align-items: center;
+  height: 100%;
+}
+.reveal .split.text-wide {
+  grid-template-columns: 1.2fr 0.8fr;
+}
+.reveal .stack {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  height: 100%;
+}
+
+/* ---------- Cards / strip ---------- */
+.reveal .strip {
+  display: flex;
+  gap: 0.7em;
+  margin-top: 0.9em;
+}
+.reveal .strip .card {
+  flex: 1;
+  border: 1px solid var(--line);
+  border-radius: 0.6em;
+  background: var(--panel);
+  padding: 0.7em 0.8em;
+}
+.reveal .strip .card .ic {
+  display: flex;
+  width: 1.7em;
+  height: 1.7em;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.45em;
+  background: rgba(43, 169, 224, 0.14);
+  margin-bottom: 0.45em;
+}
+.reveal .strip .card .ic svg {
+  width: 1em;
+  height: 1em;
+  stroke: var(--azure);
+}
+.reveal .strip .card .k {
+  display: block;
+  font-size: 0.42em;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--azure);
+  margin-bottom: 0.1em;
+}
+.reveal .strip .card .v {
+  font-size: 0.66em;
+  font-weight: 600;
+}
+.reveal .strip-note {
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.55em;
+  margin-top: 0.6em;
+  letter-spacing: 0.04em;
+}
+
+/* ---------- Loop diagram (draft -> run -> update) ---------- */
+.reveal .loop {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  margin: 0.4em 0 0.2em;
+}
+.reveal .loop .step {
+  flex: 1;
+  text-align: center;
+  border: 1px solid var(--line);
+  border-radius: 0.6em;
+  background: var(--panel);
+  padding: 0.6em 0.3em;
+}
+.reveal .loop .step .t {
+  font-size: 0.62em;
+  font-weight: 600;
+}
+.reveal .loop .step .s {
+  font-size: 0.4em;
+  color: var(--muted);
+}
+.reveal .loop .arrow {
+  color: var(--azure);
+  font-size: 0.9em;
+}
+
+/* ---------- Agentic anatomy diagram (capabilities mapped to the flow) ---------- */
+.reveal .anatomy {
+  margin-top: 0.5em;
+}
+.reveal .cap-band {
+  text-align: center;
+  font-size: 0.5em;
+  letter-spacing: 0.04em;
+  color: var(--azure);
+  border: 1px dashed rgba(43, 169, 224, 0.4);
+  border-radius: 9px;
+  padding: 0.4em 0.5em;
+  background: rgba(43, 169, 224, 0.05);
+}
+.reveal .cap-band b {
+  color: var(--paper);
+  font-weight: 600;
+}
+.reveal .flowrow {
+  display: flex;
+  align-items: stretch;
+  margin: 0.85em 0 0.45em;
+}
+.reveal .fnode {
+  position: relative;
+  flex: 1;
+  text-align: center;
+  border: 1px solid var(--line);
+  border-radius: 0.6em;
+  background: var(--panel);
+  padding: 0.5em 0.25em;
+}
+.reveal .fnode .fbadge {
+  position: absolute;
+  top: -0.6em;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 0.42em;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: #0b1a40;
+  border-radius: 20px;
+  padding: 0.12em 0.7em;
+  white-space: nowrap;
+}
+.reveal .fnode .fbadge.azure { color: var(--azure); border: 1px solid rgba(43, 169, 224, 0.55); }
+.reveal .fnode .fbadge.amber { color: var(--warn); border: 1px solid rgba(251, 191, 36, 0.55); }
+.reveal .fnode .fbadge.green { color: var(--ok); border: 1px solid rgba(52, 211, 153, 0.55); }
+.reveal .fnode .kind {
+  font-size: 0.42em;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+  line-height: 1.15;
+  /* Reserve two lines on every node so the white name always starts at the same
+     y, even when the kind wraps (e.g. "AGENT / FANAR", "CHANNEL / UI"). */
+  min-height: 2.4em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.reveal .fnode .nm {
+  font-size: 0.62em;
+  font-weight: 600;
+  margin: 0.12em 0 0.18em;
+}
+.reveal .fnode .cap {
+  font-size: 0.46em;
+  font-weight: 600;
+  color: var(--azure);
+  line-height: 1.2;
+}
+.reveal .fnode.agent { border-color: rgba(43, 169, 224, 0.55); background: rgba(43, 169, 224, 0.07); }
+.reveal .fnode.channel { border-color: rgba(52, 211, 153, 0.45); }
+.reveal .fnode.gate { border-color: rgba(251, 191, 36, 0.5); }
+.reveal .fconn {
+  align-self: center;
+  color: var(--azure);
+  padding: 0 0.3em;
+  font-size: 0.7em;
+}
+.reveal .cap-chips {
+  display: flex;
+  gap: 0.5em;
+  justify-content: center;
+  margin-top: 0.55em;
+  flex-wrap: wrap;
+}
+.reveal .cap-chips .cc {
+  font-size: 0.46em;
+  font-weight: 600;
+  color: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 0.25em 0.8em;
+  background: var(--panel);
+}
+.reveal .cap-chips .cc b { color: var(--azure); }
+
+/* Thin "Built with" stack strip under the anatomy. */
+.reveal .stackstrip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55em;
+  margin-top: 0.7em;
+  font-size: 0.42em;
+  letter-spacing: 0.02em;
+}
+.reveal .stackstrip .lbl {
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--muted);
+  font-weight: 600;
+}
+.reveal .stackstrip .t {
+  font-family: "IBM Plex Mono", monospace;
+  color: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.2em 0.6em;
+  background: var(--panel);
+}
+.reveal .stackstrip .sep { color: var(--muted); }
+
+/* ---------- Fanar model-family board ---------- */
+.reveal .fboard {
+  display: flex;
+  gap: 1em;
+  align-items: stretch;
+  margin-top: 0.6em;
+}
+.reveal .fboard .zone-l { flex: 1.4; }
+.reveal .fboard .zone-r { flex: 1; }
+.reveal .zlabel {
+  font-size: 0.42em;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--azure);
+  font-weight: 600;
+  margin-bottom: 0.55em;
+}
+.reveal .zlabel.dim { color: var(--muted); }
+.reveal .mrow { display: flex; gap: 0.7em; }
+.reveal .mcard {
+  flex: 1;
+  border: 1px solid rgba(43, 169, 224, 0.42);
+  border-radius: 0.7em;
+  background: rgba(43, 169, 224, 0.08);
+  padding: 0.7em 0.75em;
+}
+.reveal .mcard .mname {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 0.48em;
+  color: var(--azure);
+}
+.reveal .mcard .mcap {
+  font-size: 0.72em;
+  font-weight: 700;
+  margin: 0.18em 0 0.22em;
+}
+.reveal .mcard .mhow {
+  font-size: 0.54em;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.reveal .mcard .mtag {
+  display: inline-block;
+  margin-top: 0.55em;
+  font-size: 0.44em;
+  font-weight: 600;
+  color: var(--azure);
+  border: 1px solid rgba(43, 169, 224, 0.45);
+  border-radius: 20px;
+  padding: 0.16em 0.7em;
+}
+.reveal .limit {
+  margin-top: 0.7em;
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  background: rgba(251, 191, 36, 0.1);
+  border-radius: 0.6em;
+  padding: 0.55em 0.75em;
+  font-size: 0.52em;
+  color: #f3c969;
+  line-height: 1.45;
+}
+.reveal .limit b { color: #fde9b0; }
+.reveal .opp {
+  display: flex;
+  align-items: center;
+  gap: 0.55em;
+  border: 1px dashed var(--line);
+  border-radius: 0.6em;
+  padding: 0.5em 0.7em;
+  margin-bottom: 0.45em;
+  background: var(--panel);
+}
+.reveal .opp svg { width: 1em; height: 1em; stroke: var(--muted); flex: none; }
+.reveal .opp .ot { font-size: 0.6em; line-height: 1.3; }
+.reveal .opp .ot b { color: var(--paper); font-weight: 600; }
+.reveal .opp .ot span { color: var(--muted); }
+
+/* ---------- Fanar engine bar: use-cases over the model ---------- */
+.reveal .engine { margin-top: 0.55em; }
+.reveal .uc-row { display: flex; gap: 0.85em; align-items: stretch; }
+.reveal .uc {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3em;
+  border: 1px solid var(--line);
+  border-radius: 0.7em;
+  background: var(--panel);
+  padding: 0.65em 0.75em;
+  text-align: left;
+}
+.reveal .uc .uchead {
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+  font-size: 0.72em;
+  font-weight: 700;
+}
+.reveal .uc .uchead svg { width: 1em; height: 1em; stroke: var(--azure); flex: none; }
+.reveal .uc .ucwhat { font-size: 0.52em; color: #cdd6ee; line-height: 1.4; }
+.reveal .uc .ucdata { font-size: 0.45em; color: var(--muted); line-height: 1.45; }
+.reveal .uc .ucdata b { color: var(--azure); font-weight: 600; }
+.reveal .uc .captag {
+  align-self: flex-start;
+  margin-top: auto;
+  font-size: 0.44em;
+  font-weight: 700;
+  color: var(--azure);
+  border: 1px solid rgba(43, 169, 224, 0.45);
+  border-radius: 20px;
+  padding: 0.12em 0.7em;
+}
+.reveal .conn-row { display: flex; gap: 0.85em; }
+.reveal .conn-row .conn {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.reveal .conn .line { width: 2px; height: 9px; background: rgba(43, 169, 224, 0.5); }
+.reveal .conn .mchip {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 0.44em;
+  color: var(--azure);
+  background: #0b1a40;
+  border: 1px solid rgba(43, 169, 224, 0.45);
+  border-radius: 20px;
+  padding: 0.12em 0.7em;
+  white-space: nowrap;
+}
+.reveal .engine-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1em;
+  border: 1px solid rgba(43, 169, 224, 0.4);
+  border-radius: 0.7em;
+  background: linear-gradient(90deg, rgba(43, 169, 224, 0.16), rgba(43, 169, 224, 0.05));
+  padding: 0.55em 1em;
+}
+.reveal .engine-bar .fwm { font-size: 1.1em; font-weight: 800; letter-spacing: 0.1em; }
+.reveal .engine-bar .fwm b { color: var(--azure); }
+.reveal .engine-bar .sub { font-size: 0.5em; color: var(--muted); }
+
+/* ---------- Browser chrome frame (video) ---------- */
+.reveal .browser {
+  border-radius: 13px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    0 34px 80px rgba(0, 0, 0, 0.62),
+    0 2px 1px rgba(255, 255, 255, 0.05) inset;
+  background: #0b1330;
+}
+.reveal .browser .bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.28em;
+  padding: 0.3em 0.6em;
+  background: linear-gradient(#222b50, #161d3c);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.45);
+}
+.reveal .browser .bar i {
+  width: 0.38em;
+  height: 0.38em;
+  border-radius: 50%;
+  display: inline-block;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.3);
+}
+.reveal .browser .bar i:nth-child(1) { background: #ff5f57; }
+.reveal .browser .bar i:nth-child(2) { background: #febc2e; }
+.reveal .browser .bar i:nth-child(3) { background: #28c840; }
+.reveal .browser .url {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  max-width: 56%;
+  padding: 0.18em 0.9em;
+  border-radius: 16px;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  color: var(--muted);
+  font-size: 0.34em;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.reveal .browser .url svg {
+  width: 0.9em;
+  height: 0.9em;
+  stroke: #34d399;
+  flex: none;
+}
+.reveal .browser video {
+  display: block;
+  width: 100%;
+}
+
+/* ---------- Demo: video + citizen phone, side by side ---------- */
+.reveal .demo-split {
+  display: flex;
+  gap: 0.85em;
+  align-items: center;
+  justify-content: center;
+}
+.reveal .demo-split .browser {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.reveal .phone {
+  flex: none;
+  width: 220px;
+}
+.reveal .phone .frame {
+  position: relative;
+  border-radius: 40px;
+  padding: 11px;
+  background: linear-gradient(155deg, #3a4060 0%, #14182c 45%, #05070f 100%);
+  box-shadow:
+    0 26px 64px rgba(0, 0, 0, 0.62),
+    inset 0 0 0 2px rgba(255, 255, 255, 0.07),
+    inset 0 0 16px rgba(0, 0, 0, 0.7);
+}
+/* power button (right) */
+.reveal .phone .frame::before {
+  content: "";
+  position: absolute;
+  right: -3px;
+  top: 104px;
+  width: 3px;
+  height: 56px;
+  border-radius: 0 3px 3px 0;
+  background: #20243a;
+}
+/* volume buttons (left) */
+.reveal .phone .frame::after {
+  content: "";
+  position: absolute;
+  left: -3px;
+  top: 86px;
+  width: 3px;
+  height: 32px;
+  border-radius: 3px 0 0 3px;
+  background: #20243a;
+  box-shadow: 0 44px 0 #20243a;
+}
+.reveal .phone .screen {
+  position: relative;
+  height: 452px;
+  border-radius: 30px;
+  background: #f4f7fc;
+  color: #0b1330;
+  direction: rtl;
+  font-family: "IBM Plex Sans Arabic", "Inter", sans-serif;
+  font-size: 12px;
+  padding: 26px 13px 18px;
+  overflow: hidden;
+  text-align: right;
+}
+/* dynamic island */
+.reveal .phone .notch {
+  position: absolute;
+  top: 9px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 52px;
+  height: 15px;
+  border-radius: 10px;
+  background: #05070f;
+  z-index: 5;
+}
+/* home indicator */
+.reveal .phone .screen::after {
+  content: "";
+  position: absolute;
+  bottom: 7px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 38%;
+  height: 4px;
+  border-radius: 3px;
+  background: rgba(11, 19, 48, 0.3);
+}
+.reveal .phone .appbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  font-weight: 700;
+  font-size: 13px;
+  color: #0b1330;
+}
+.reveal .phone .appbar .dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: var(--azure);
+}
+.reveal .phone .case {
+  margin-top: 10px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 3px 12px rgba(11, 19, 48, 0.08);
+}
+.reveal .phone .case .h {
+  font-weight: 700;
+  font-size: 12px;
+}
+.reveal .phone .case .id {
+  color: #5b6b8c;
+  font-size: 10.5px;
+  margin-top: 2px;
+}
+/* horizontal RTL stepper */
+.reveal .phone .stepper {
+  list-style: none;
+  display: flex;
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  margin: 12px 2px 0;
+  padding: 0;
+  position: relative;
+}
+.reveal .phone .stepper::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  left: 8px;
+  height: 2px;
+  background: #d7deec;
+}
+.reveal .phone .stepper li {
+  position: relative;
+  z-index: 1;
+  width: 25%;
+  text-align: center;
+  font-size: 8.5px;
+  color: #9aa6c0;
+  line-height: 1.2;
+}
+.reveal .phone .stepper li::before {
+  content: "";
+  display: block;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #d7deec;
+  margin: 0 auto 4px;
+  transition: background 0.3s;
+}
+.reveal .phone .stepper li.done {
+  color: #0b1330;
+  font-weight: 600;
+}
+.reveal .phone .stepper li.done::before {
+  background: var(--azure);
+}
+.reveal .phone .stepper li.cur::before {
+  box-shadow: 0 0 0 3px rgba(43, 169, 224, 0.25);
+}
+/* swappable status panels */
+.reveal .phone .cstep {
+  display: none;
+  margin-top: 12px;
+}
+.reveal .phone .cstep.active {
+  display: block;
+  animation: cstepin 0.35s ease;
+}
+@keyframes cstepin {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.reveal .phone .cstep .big {
+  font-weight: 700;
+  font-size: 14px;
+  margin-bottom: 5px;
+}
+.reveal .phone .cstep .sub {
+  color: #5b6b8c;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.reveal .phone .cbtns {
+  display: flex;
+  gap: 7px;
+  margin-top: 10px;
+}
+.reveal .phone .cbtn {
+  flex: 1;
+  text-align: center;
+  padding: 8px 0;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.reveal .phone .cbtn.primary { background: var(--azure); color: #fff; }
+.reveal .phone .cbtn.ghost { background: #e7edf8; color: #0b1330; }
+.reveal .phone .status {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 4px 10px;
+  border-radius: 20px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.reveal .phone .status.review { background: rgba(251, 191, 36, 0.18); color: #9a6b00; }
+.reveal .phone .status.ok { background: rgba(52, 211, 153, 0.2); color: #07835a; }
+.reveal .phone .clock {
+  font-size: 30px;
+  text-align: center;
+  margin: 16px 0 4px;
+}
+
+/* ---------- Receipt + verdict (bonus) ---------- */
+.reveal .panel {
+  border: 1px solid var(--line);
+  border-radius: 0.7em;
+  background: var(--panel);
+  padding: 0.85em 1em;
+  font-size: 0.62em;
+}
+.reveal .panel .lbl {
+  font-size: 0.7em;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--azure);
+  margin-bottom: 0.5em;
+}
+.reveal .panel .row {
+  color: var(--muted);
+  margin: 0.2em 0;
+}
+.reveal .panel .row b {
+  color: var(--paper);
+  font-weight: 600;
+}
+.reveal .rtl {
+  direction: rtl;
+  font-family: "IBM Plex Sans Arabic", "Inter", sans-serif;
+}
+.reveal .chip {
+  display: inline-block;
+  padding: 0.2em 0.7em;
+  border-radius: 0.45em;
+  font-family: "IBM Plex Mono", monospace;
+  font-weight: 600;
+  font-size: 0.92em;
+}
+.reveal .chip.ok { color: var(--ok); background: rgba(52, 211, 153, 0.14); border: 1px solid rgba(52, 211, 153, 0.4); }
+.reveal .chip.warn { color: var(--warn); background: rgba(251, 191, 36, 0.14); border: 1px solid rgba(251, 191, 36, 0.4); }
+.reveal .chip.bad { color: var(--bad); background: rgba(251, 113, 133, 0.14); border: 1px solid rgba(251, 113, 133, 0.4); }
+
+/* ---------- Brand chrome ---------- */
+.deck-chrome {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.55em 1.3em;
+  font-size: 0.62rem;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  z-index: 30;
+  pointer-events: none;
+}
+.deck-chrome .brand { font-weight: 600; color: var(--paper); }
+.deck-chrome .brand b { color: var(--azure); }
+
+.reveal .progress { color: var(--azure); height: 4px; }
+.reveal .slide-number {
+  background: transparent;
+  color: var(--muted);
+  font-family: "IBM Plex Mono", monospace;
+  right: 12px;
+  bottom: 32px;
+}
+
+/* ---------- Evaluation table ---------- */
+.reveal table.results {
+  margin: 0.3em 0;
+  width: 100%;
+  font-size: 0.6em;
+  border-collapse: collapse;
+}
+.reveal table.results th,
+.reveal table.results td {
+  border: none;
+  border-bottom: 1px solid var(--line);
+  padding: 0.4em 0.7em;
+}
+.reveal table.results thead th {
+  border-bottom: 2px solid var(--azure);
+  color: var(--paper);
+  font-weight: 600;
+}
+.reveal table.results td:first-child,
+.reveal table.results th:first-child { text-align: left; }
+.reveal table.results td:not(:first-child),
+.reveal table.results th:not(:first-child) { text-align: center; }
+.reveal table.results .fanar { color: var(--azure); font-weight: 700; background: rgba(43, 169, 224, 0.06); }
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal .slides section { transition: none !important; }
+}

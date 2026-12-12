@@ -182,6 +182,7 @@ struct ChatMsg {
 pub async fn run_agent(
     dir: String,
     prompt: String,
+    image: Option<String>,
     backend: Option<String>,
 ) -> Result<String, String> {
     let backend = load_backend(&dir, backend.as_deref().unwrap_or("fanar"))?;
@@ -190,9 +191,28 @@ pub async fn run_agent(
         "{}/chat/completions",
         backend.base_url.trim_end_matches('/')
     );
+    // Text-only stays a plain string content; an image promotes the message to
+    // OpenAI multimodal parts so the vision model receives both prompt and image.
+    let messages = match &image {
+        Some(img) => {
+            let data_url = if img.starts_with("data:") {
+                img.clone()
+            } else {
+                format!("data:image/jpeg;base64,{img}")
+            };
+            serde_json::json!([{
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": prompt },
+                    { "type": "image_url", "image_url": { "url": data_url } },
+                ],
+            }])
+        }
+        None => serde_json::json!([{ "role": "user", "content": prompt }]),
+    };
     let body = serde_json::json!({
         "model": backend.model,
-        "messages": [{ "role": "user", "content": prompt }],
+        "messages": messages,
         "max_tokens": 1024,
         "temperature": 0,
     });

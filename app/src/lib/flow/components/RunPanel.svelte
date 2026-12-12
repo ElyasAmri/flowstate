@@ -128,9 +128,9 @@
           exit: -1,
           text: "shell unavailable",
         },
-      runAgent: async (prompt) => {
-        if (!selectedBackend) throw new Error("Select an agent backend before running agent steps.");
-        const text = await tryInvoke<string>("run_agent", { dir, prompt, backend: selectedBackend });
+      runAgent: async (prompt, _agentRef, image, backend) => {
+        if (!backend && !selectedBackend) throw new Error("Select an agent backend before running agent steps.");
+        const text = await tryInvoke<string>("run_agent", { dir, prompt, image, backend: backend || selectedBackend });
         if (text === null) throw new Error("Agent backend unavailable");
         return text;
       },
@@ -168,6 +168,57 @@
       channels,
       resolveFlow: (id) => flows.get(id) ?? null,
     };
+  }
+
+  /** Read a chosen file into the named payload field as a base64 data URL, so a
+   *  `file`-typed field (e.g. a receipt image) reaches the flow as the base64 an
+   *  agent node's `imageVar` expects. Images are downscaled to <=1280px first: a
+   *  full-res phone photo (~1MB) pushes the Fanar vision model past its gateway
+   *  timeout (~34s -> 504), while a 1280px copy returns in a few seconds with the
+   *  same extraction quality. Non-images (e.g. PDF) pass through unchanged. */
+  function readFileField(name: string, e: Event): void {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result ?? "");
+      if (!file.type.startsWith("image/")) {
+        values[name] = dataUrl; // PDFs etc.: no canvas downscale
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const max = 1280;
+        const scale = Math.min(1, max / Math.max(img.width, img.height));
+        const w = Math.round(img.width * scale);
+        const h = Math.round(img.height * scale);
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          values[name] = dataUrl;
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        values[name] = canvas.toDataURL("image/jpeg", 0.85);
+      };
+      img.onerror = () => (values[name] = dataUrl); // fall back to the raw file
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  /** Static Tailwind classes for the verdict banner, by verdict family. */
+  function verdictClasses(v: string): string {
+    if (v.startsWith("APPROVED"))
+      return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200";
+    if (v.startsWith("REJECTED"))
+      return "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200";
+    if (v.startsWith("ESCALATE"))
+      return "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200";
+    return "border-black/10 bg-zinc-50 text-zinc-700 dark:border-white/10 dark:bg-zinc-800 dark:text-zinc-200";
   }
 
   async function submit() {
@@ -309,11 +360,25 @@
                 <span class="font-mono text-[11px] text-zinc-500">
                   {f.name}<span class="text-zinc-400"> · {f.type}</span>
                 </span>
-                <input
-                  class="w-full rounded-md border border-black/10 bg-transparent px-2 py-1 text-sm dark:border-white/10"
-                  value={values[f.name]}
-                  oninput={(e) => (values[f.name] = e.currentTarget.value)}
-                />
+                {#if f.type === "file"}
+                  <input
+                    type="file"
+                    accept="image/*,application/pdf"
+                    class="w-full rounded-md border border-black/10 bg-transparent px-2 py-1 text-sm file:mr-2 file:rounded file:border-0 file:bg-zinc-100 file:px-2 file:py-0.5 file:text-xs dark:border-white/10 dark:file:bg-zinc-700"
+                    onchange={(e) => readFileField(f.name, e)}
+                  />
+                  {#if values[f.name]}
+                    <span class="text-[11px] text-emerald-600 dark:text-emerald-400"
+                      >loaded / {Math.round((values[f.name].length * 3) / 4 / 1024)} KB</span
+                    >
+                  {/if}
+                {:else}
+                  <input
+                    class="w-full rounded-md border border-black/10 bg-transparent px-2 py-1 text-sm dark:border-white/10"
+                    value={values[f.name]}
+                    oninput={(e) => (values[f.name] = e.currentTarget.value)}
+                  />
+                {/if}
               </label>
             {/each}
           {:else}
@@ -375,13 +440,37 @@
           </section>
         {/if}
 
+        <!-- What Fanar Oryx extracted from the receipt -->
+        {#if run && (run.vars.merchant || run.vars.total !== undefined)}
+          <section
+            class="space-y-1 rounded-lg border border-black/10 bg-zinc-50 p-3 text-sm dark:border-white/10 dark:bg-zinc-800/50"
+            data-testid="extracted"
+          >
+            <h3 class="text-xs font-semibold uppercase tracking-wide text-zinc-500">Extracted by Fanar Oryx</h3>
+            <div class="grid grid-cols-2 gap-x-4 gap-y-0.5" dir="auto">
+              {#if run.vars.merchant}<div><span class="text-zinc-400">merchant</span> {run.vars.merchant}</div>{/if}
+              {#if run.vars.date}<div><span class="text-zinc-400">date</span> {run.vars.date}</div>{/if}
+              {#if run.vars.total !== undefined}<div><span class="text-zinc-400">total</span> {run.vars.total} {run.vars.currency ?? ""}</div>{/if}
+              {#if run.vars.confidence !== undefined}<div><span class="text-zinc-400">confidence</span> {run.vars.confidence}</div>{/if}
+            </div>
+          </section>
+        {/if}
+
+        <!-- The deterministic policy verdict -->
+        {#if run && run.verdict}
+          <section class="rounded-lg border p-3 {verdictClasses(run.verdict)}" data-testid="verdict">
+            <span class="text-xs font-semibold uppercase tracking-wide opacity-70">Verdict</span>
+            <div class="font-mono text-sm font-semibold">{run.verdict}</div>
+          </section>
+        {/if}
+
         <!-- Final outcome -->
         {#if run && run.status === "done"}
           <section class="space-y-1 rounded-lg border border-emerald-200 bg-emerald-50 p-3 dark:border-emerald-900 dark:bg-emerald-950/30">
             <h3 class="text-xs font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
               Outcome: {run.vars.outcome || "(none)"}
             </h3>
-            {#if run.result}
+            {#if run.result && !run.result.trimStart().startsWith("{") && !run.result.trimStart().startsWith("```")}
               <p class="whitespace-pre-wrap text-sm text-emerald-900 dark:text-emerald-100" dir="auto">{run.result}</p>
             {/if}
           </section>

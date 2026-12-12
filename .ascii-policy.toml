@@ -1,2 +1,11 @@
 [exclude]
 "web/src/lib/i18n.svelte.ts" = "Arabic/English UI localization catalog intentionally contains readable native-language text."
+"app/tests/unit/run-agent-fields.test.ts" = "Native Arabic receipt examples and merchant names must remain readable."
+"archive/presentation-osamas/index.html" = "Native Arabic presentation text must remain readable."
+"archive/presentation-osamas/src/style.css" = "Native Arabic presentation text must remain readable."
+"docs/receipt-claims-policy.md" = "Native Arabic receipt examples and merchant names must remain readable."
+"eval/data/coru_blind.json" = "Native Arabic receipt examples and merchant names must remain readable."
+"eval/data/ledger.json" = "Native Arabic receipt examples and merchant names must remain readable."
+"eval/data/merchants.json" = "Native Arabic receipt examples and merchant names must remain readable."
+"eval/parse_coru.py" = "Native Arabic receipt examples and merchant names must remain readable."
+"examples/flows/receipt-claims.json" = "Native Arabic receipt examples and merchant names must remain readable."

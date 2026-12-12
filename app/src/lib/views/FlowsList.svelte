@@ -104,6 +104,7 @@
     <button
       type="button"
       class="button-primary"
+      title="Create a new flow"
       data-testid="new-flow"
       disabled={creating}
       onclick={newFlow}>{creating ? "Creating…" : "New flow"}</button
