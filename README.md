@@ -17,8 +17,12 @@ decision leaves an auditable, replayable trace.
   or self-hosted (any OpenAI-compatible server), swapped by config alone.
 - Team: return 0; performed by Elyas Al-Amri and Osama Hasoneh
 
-> Build, run, repository layout, and the demo walkthrough live in
-> [demo.md](demo.md).
+## Start here
+
+- [Run the full demo](demo/README.md) or [try an example flow](examples/README.md).
+- [Set up the project](demo.md#4-using-flowstate) or [build a release](compile.md).
+- [Explore the repository](demo.md#5-repository-layout): [desktop editor](app/),
+  [web clients](web/), and [runtime service](server/).
 
 ---
 

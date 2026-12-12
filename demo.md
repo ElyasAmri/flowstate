@@ -287,8 +287,13 @@ npm install
 Run the desktop app (Tauri dev server, hot reload):
 
 ```bash
-npm run dev:app      # alias: npm run tauri
+npm run tauri -w app -- dev
 ```
+
+For frontend-only development, `npm run dev:app` starts Vite without the
+native shell. `npm run dev:web` serves the citizen page (`/`) and staff inbox
+(`/inbox.html`), forwarding `/api` to the runtime at `http://localhost:8080`.
+See the [demo guide](demo/README.md) to run the services together.
 
 Compile-only checks:
 
@@ -302,7 +307,7 @@ cargo build --manifest-path app/src-tauri/Cargo.toml   # native shell
 1. Launch the app; the **Flows** list is the landing view. Open the bundled
    **Residence Certificate Request** example, or create a **New flow**.
    (Bundled examples, and the canned browser-mode agent replies, are seeded
-   only by **demo builds**: `VITE_DEMO_MODE=1 npm run dev:app`. A regular
+   only by **demo builds**: `VITE_DEMO_MODE=1 npm run tauri -w app -- dev`. A regular
    build starts with an empty library.)
 2. Add nodes from the palette (channel / agent / action / decision), drag to
    arrange, and connect output->input ports.
@@ -367,6 +372,8 @@ app/            Tauri 2 desktop client (Vite + Svelte 5 + Tailwind 4)
     run.rs               run_shell + run_agent (the only Fanar touchpoint)
     flows.rs             flow library + compiled-YAML persistence
     channels.rs          channel registry persistence
+web/            Citizen and staff inbox web clients
+demo/           Scripts and instructions for running the full demo
 server/         Runtime service (Rust): the headless flow engine; grows into
                 the durable Phase-1 runtime (docs/phase1-runtime-design.md)
 spec/vectors/   Golden test vectors both engines (TS + Rust) must pass
@@ -380,7 +387,7 @@ archive/        Frozen hackathon demo assets: slide deck (reveal.js), demo
 .maestro/       backends.json, compiled flows, agents (gitignored, machine-local)
 ```
 
-`app/` is the only npm workspace. The archived `video/` and `presentation/`
+`app/` and `web/` are npm workspaces. The archived `video/` and `presentation/`
 projects keep their own `package.json`s; see `archive/README.md` to resurrect
 one. `archive/crc/` is a standalone Gradle project (build it with its own
 `./gradlew`).

@@ -2,7 +2,7 @@
   "name": "flowstate-workspace",
   "version": "0.1.0",
   "private": true,
-  "description": "Flowstate monorepo: desktop app. (Hackathon demo assets — slide deck, video, Android slide remote — live under archive/.)",
+  "description": "Flowstate workspaces: desktop editor, citizen portal, and staff inbox.",
   "workspaces": [
     "app",
     "web"

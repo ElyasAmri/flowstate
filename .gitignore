@@ -17,6 +17,9 @@ docs/.obsidian/
 # Node workspaces -- hoisted dependencies (root node_modules)
 node_modules/
 
+# Web workspace build output
+/web/dist/
+
 # E2E test sandbox (fresh flow library per run; never committed)
 .local/
 
@@ -26,8 +29,6 @@ node_modules/
 # Flow editor runtime library (written when the app runs against this dir)
 .flowstate/
 .DS_Store
-# Local development notes
-dev.local.md
 
 # Large derived eval data
 eval/data/cases.jsonl
