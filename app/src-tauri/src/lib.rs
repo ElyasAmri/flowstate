@@ -3,8 +3,27 @@ use commands::{channels, flows, run};
 #[cfg(target_os = "windows")]
 use tauri::Manager;
 
+#[tauri::command]
+fn shell_ready(window: tauri::WebviewWindow) -> tauri::Result<()> {
+    if cfg!(windows) && window.label() == "main" {
+        window.show()?;
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    #[cfg(windows)]
+    {
+        // Match the fixed #18181b canvas before WebView2 paints its first frame.
+        std::env::set_var("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF18181B");
+        let main = &mut context.config_mut().app.windows[0];
+        main.background_color = Some(tauri::window::Color(24, 24, 27, 255));
+        main.visible = false;
+    }
+
     tauri::Builder::default()
         // Restore each window's last size and position on launch, and save them
         // on exit. Registered first so it applies as windows are created.
@@ -34,6 +53,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            shell_ready,
             flows::project_dir,
             flows::list_flows,
             flows::read_flow,
@@ -49,6 +69,6 @@ pub fn run() {
             run::list_agent_backends,
             run::run_agent
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }
